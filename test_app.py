@@ -395,3 +395,59 @@ class StdinTests(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             app.load("-")
                     self.assertFalse(stream.closed)
+
+
+class SessionTests(unittest.TestCase):
+    def monday(self, start, end, **kwargs):
+        rows = [dict(person="Alex", day="Mon", start="09:00", end=start),
+                dict(person="Alex", day="Mon", start=end, end="18:00")]
+        return [(s["start"], s["end"], s["minutes"])
+                for s in app.analyze(rows, **kwargs) if s["day"] == "Mon"]
+
+    def run_cli(self, *args):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "schedule.csv"
+            path.write_text("person,day,start,end\nAlex,Mon,09:00,10:00\nAlex,Mon,12:10,18:00\n",
+                            encoding="utf-8")
+            return subprocess.run([sys.executable, "gapscout.py", str(path), "--days", "Mon", *args],
+                                  capture_output=True, text=True)
+
+    def test_130_minutes_gives_two_sessions_cli(self):
+        result = self.run_cli("--session", "60", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [
+            dict(day="Mon", start="10:00", end="11:00", minutes=60),
+            dict(day="Mon", start="11:00", end="12:00", minutes=60),
+        ])
+
+    def test_30_minute_exact_fit(self):
+        self.assertEqual(self.monday("10:00", "10:30", session=30), [("10:00", "10:30", 30)])
+        self.assertEqual(self.monday("10:00", "10:29", session=30), [])
+
+    def test_session_replaces_minimum(self):
+        self.assertEqual(self.monday("10:00", "10:50", session=20, minimum=120),
+                         [("10:00", "10:20", 20), ("10:20", "10:40", 20)])
+
+    def test_no_overlaps_or_lost_sessions(self):
+        rows = app.load("example.csv")
+        for length in (1, 25, 45, 60, 541):
+            with self.subTest(length=length):
+                sessions = app.analyze(rows, session=length)
+                self.assertTrue(all(s["minutes"] == length for s in sessions))
+                for one, two in zip(sessions, sessions[1:]):
+                    if one["day"] == two["day"]:
+                        self.assertLessEqual(app.minutes(one["end"]), app.minutes(two["start"]))
+                windows = app.analyze(rows, minimum=1)
+                self.assertEqual(len(sessions), sum(w["minutes"] // length for w in windows))
+
+    def test_empty_result_suggests_session_cli(self):
+        result = self.run_cli("--session", "131")
+        self.assertEqual(result.stdout.strip(),
+                         "No shared windows. Largest available gap: 130 min. Try --session 130.")
+
+    def test_invalid_session_cli(self):
+        for value in ("0", "-30", "1.5"):
+            with self.subTest(value=value):
+                result = self.run_cli("--session", value)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("session", result.stderr.splitlines()[-1])
