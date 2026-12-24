@@ -61,3 +61,116 @@ class DaysTests(unittest.TestCase):
                 result = subprocess.run(self.command + [value], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn("argument --days:", result.stderr)
+
+
+class RosterTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "schedule.csv"
+        self.path.write_text(
+            "person,day,start,end\n"
+            "Sam,Tue,10:00,14:00\n"
+            "Alex,Mon,08:30,10:30\n"
+            "Alex,Wed,09:00,18:00\n"
+            "Alex,Fri,07:00,08:00\n"
+            "Sam,Mon,10:00,11:00\n"
+            "Alex,Mon,08:30,10:30\n",
+            encoding="utf-8",
+        )
+        self.command = [sys.executable, "gapscout.py", str(self.path), "--roster"]
+
+    def test_distinct_days_and_sorted_names(self):
+        output = subprocess.check_output(self.command, text=True)
+        self.assertEqual(output.splitlines(), ["Alex: 3 busy days", "Sam: 2 busy days"])
+
+    def test_roster_ignores_time_clipping_and_day_filter(self):
+        output = subprocess.check_output(
+            self.command + ["--start", "15:00", "--end", "16:00", "--days", "Wed"],
+            text=True,
+        )
+        self.assertEqual(output.splitlines(), ["Alex: 3 busy days", "Sam: 2 busy days"])
+
+    def test_single_busy_day(self):
+        self.path.write_text(
+            "person,day,start,end\nLee,Sun,09:00,10:00\nLee,Sun,11:00,12:00\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(subprocess.check_output(self.command, text=True).strip(),
+                         "Lee: 1 busy day")
+
+    def test_invalid_meeting_rejected(self):
+        self.path.write_text(
+            "person,day,start,end\nAlex,Mon,08:00,07:00\n", encoding="utf-8"
+        )
+        result = subprocess.run(self.command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("invalid meeting", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_roster_and_json_are_mutually_exclusive(self):
+        result = subprocess.run(self.command + ["--json"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("not allowed with argument", result.stderr)
+
+
+class LongestTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "schedule.csv"
+        path.write_text(
+            "person,day,start,end\n"
+            "Alex,Tue,09:00,12:00\n"
+            "Alex,Wed,09:00,10:00\n"
+            "Alex,Mon,11:00,12:00\n",
+            encoding="utf-8",
+        )
+        self.command = [
+            sys.executable, "gapscout.py", str(path),
+            "--start", "09:00", "--end", "14:00", "--days", "Wed,Tue,Mon",
+        ]
+        self.ranked = [
+            dict(day="Wed", start="10:00", end="14:00", minutes=240),
+            dict(day="Mon", start="09:00", end="11:00", minutes=120),
+            dict(day="Mon", start="12:00", end="14:00", minutes=120),
+            dict(day="Tue", start="12:00", end="14:00", minutes=120),
+        ]
+
+    def test_tie_at_cutoff_json(self):
+        output = subprocess.check_output(self.command + ["--longest", "3", "--json"])
+        self.assertEqual(json.loads(output), self.ranked[:3])
+
+    def test_larger_than_result_count(self):
+        output = subprocess.check_output(self.command + ["--longest", "20", "--json"])
+        self.assertEqual(json.loads(output), self.ranked)
+
+    def test_ranked_text(self):
+        output = subprocess.check_output(self.command + ["--longest", "2"], text=True)
+        self.assertEqual(
+            output.splitlines(),
+            ["Wed  10:00 – 14:00  (240 min)", "Mon  09:00 – 11:00  (120 min)"],
+        )
+
+    def test_empty_result(self):
+        output = subprocess.check_output(
+            self.command + ["--minimum", "301", "--longest", "2", "--json"]
+        )
+        self.assertEqual(json.loads(output), [])
+
+    def test_invalid_limits(self):
+        for value in ("0", "-1"):
+            with self.subTest(value=value):
+                result = subprocess.run(
+                    self.command + ["--longest", value], capture_output=True, text=True
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("--longest must be positive", result.stderr)
+
+    def test_roster_conflict(self):
+        result = subprocess.run(
+            self.command + ["--longest", "2", "--roster"], capture_output=True, text=True
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--longest cannot be combined with --roster", result.stderr)
