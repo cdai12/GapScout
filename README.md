@@ -102,6 +102,22 @@ including meetings outside the selected hours or `--days` filter.
 The example lists Alex and Sam with two busy days each.
 `--roster` is a text-only output mode and cannot be combined with `--json` or `--longest`.
 
+## Select attendees and check for double bookings
+
+```sh
+python gapscout.py example.csv --person Sam --days Mon
+python gapscout.py example.csv --person Sam --person Alex --audit
+python gapscout.py example.csv --audit --json
+```
+
+Repeat `--person` to choose people by exact, case-sensitive name. Unknown
+names are errors. Selecting Sam alone opens Monday from 09:00 to 10:00.
+
+Use `--audit` before planning to see the overlap interval for each pair of
+commitments belonging to the same person. Meetings that just touch are fine.
+The audit checks full days without walking buffers or planning limits.
+It supports `--days`, `--person`, `--overnight`, and JSON output.
+
 ## Bring your own data
 
 Copy the header exactly and replace the example rows. Use UTF-8 CSV.

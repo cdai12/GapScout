@@ -33,6 +33,35 @@ def meeting(row, overnight):
     return [(day, a, b)]
 
 
+def select_people(rows, names):
+    if not names:
+        return rows
+    selected = set(names)
+    missing = selected.difference(row["person"] for row in rows)
+    if missing:
+        raise ValueError("unknown attendee(s): " + ", ".join(sorted(missing)))
+    return [row for row in rows if row["person"] in selected]
+
+
+def audit(rows, overnight=False, days=None):
+    """Report each conflicting pair using the actual times before buffers."""
+    groups = {}
+    for row in rows:
+        for day, start, end in meeting(row, overnight):
+            if start < end and (days is None or day in days):
+                groups.setdefault((row["person"], day), []).append((start, end))
+    conflicts = []
+    for person, day in sorted(groups, key=lambda key: (key[0], DAYS.index(key[1]))):
+        active = []
+        for start, end in sorted(groups[person, day]):
+            active = [stop for stop in active if stop > start]
+            for stop in active:
+                conflicts.append(dict(person=person, day=day, start=clock(start),
+                                      end=clock(min(stop, end))))
+            active.append(end)
+    return conflicts
+
+
 def windows(left, right, busy, everyone, quorum):
     if quorum is None:
         cursor = left
@@ -343,9 +372,15 @@ def main():
     parser.add_argument("--session", type=int)
     parser.add_argument("--buffer", type=int, default=0)
     parser.add_argument("--grid", type=int, default=1)
+    parser.add_argument("--person", action="append", metavar="NAME",
+                        help="include this attendee (repeat to select several)")
+    parser.add_argument("--audit", action="store_true",
+                        help="list each person's double bookings instead of planning")
     options(parser)
     args = vars(parser.parse_args())
     paths = args.pop("file")
+    people = args.pop("person")
+    auditing = args.pop("audit")
     as_csv = args.pop("csv")
     monday = args.pop("ics")
     wanted = args.pop("suggest")
@@ -369,9 +404,24 @@ def main():
             parser.error("CSV and calendar exports cannot be combined with other reports")
         if args["quorum"] is not None and (summary or roster or pairs or wanted):
             parser.error("--quorum cannot be combined with another report")
+        if auditing and (as_csv or monday or summary or pairs or wanted or roster
+                         or args["quorum"] is not None or longest is not None):
+            parser.error("--audit cannot be combined with another report")
         if args["hours"] is not None:
             args["hours"] = load_hours(args["hours"])
-        rows = load_all(paths, args["overnight"])
+        rows = select_people(load_all(paths, args["overnight"]), people)
+        if auditing:
+            conflicts = audit(rows, args["overnight"], days)
+            endpoint = clock12 if am_pm else str
+            if as_json:
+                print(json.dumps(conflicts, indent=2))
+            else:
+                for item in conflicts:
+                    print(item["person"], item["day"], endpoint(item["start"]),
+                          "–", endpoint(item["end"]))
+                if not conflicts:
+                    print("No double bookings.")
+            return
         if wanted:
             if days or pairs or summary or roster or args["session"] is not None or args["grid"] != 1:
                 parser.error("--suggest requires an unfiltered day and no grid or session")

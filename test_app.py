@@ -1100,3 +1100,41 @@ class IcsTests(unittest.TestCase):
                 self.assertEqual(result.stdout, b"")
 
 
+class SelectionAndAuditTests(unittest.TestCase):
+    def cli(self, *args, data=None):
+        return subprocess.run(
+            [sys.executable, "gapscout.py", "-" if data else "example.csv", *args],
+            text=True, input=data, capture_output=True)
+
+    def test_sam_only(self):
+        result = self.cli("--person", "Sam", "--days", "Mon", "--json")
+        self.assertEqual(json.loads(result.stdout)[0], dict(
+            day="Mon", start="09:00", end="10:00", minutes=60))
+
+    def test_repeated_selection(self):
+        result = self.cli("--person", "Alex", "--person", "Sam", "--person", "Sam")
+        self.assertEqual(result.stdout, self.cli().stdout)
+
+    def test_unknown_person(self):
+        result = self.cli("--person", "Sam", "--person", "Pat")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Pat", result.stderr)
+
+    def test_different_people(self):
+        self.assertEqual(self.cli("--audit").stdout.strip(), "No double bookings.")
+
+    def test_nested_and_touching(self):
+        data = ("person,day,start,end\nAlex,Mon,08:00,12:00\n"
+                "Alex,Mon,09:00,10:00\nAlex,Mon,10:00,11:00\n")
+        result = self.cli("--audit", "--json", data=data)
+        self.assertEqual(json.loads(result.stdout), [
+            dict(person="Alex", day="Mon", start="09:00", end="10:00"),
+            dict(person="Alex", day="Mon", start="10:00", end="11:00")])
+
+    def test_audit_week_rollover(self):
+        data = ("person,day,start,end\nSam,Sun,23:00,01:00\n"
+                "Sam,Mon,00:30,02:00\nAlex,Mon,00:30,02:00\n")
+        result = self.cli("--audit", "--overnight", "--days", "Mon", data=data)
+        self.assertEqual(result.stdout.strip(), "Sam Mon 00:30 – 01:00")
+        result = self.cli("--audit", "--overnight", "--person", "Alex", data=data)
+        self.assertEqual(result.stdout.strip(), "No double bookings.")
