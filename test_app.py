@@ -395,3 +395,59 @@ class StdinTests(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             app.load("-")
                     self.assertFalse(stream.closed)
+
+
+class GridTests(unittest.TestCase):
+    def monday(self, *times, **kwargs):
+        rows = [dict(person="Alex", day="Mon", start=a, end=b) for a, b in times]
+        return [(s["start"], s["end"], s["minutes"])
+                for s in app.analyze(rows, **kwargs) if s["day"] == "Mon"]
+
+    def run_cli(self, *args):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "schedule.csv"
+            path.write_text("person,day,start,end\nAlex,Mon,09:00,10:07\nAlex,Mon,11:15,18:00\n",
+                            encoding="utf-8")
+            return subprocess.run([sys.executable, "gapscout.py", str(path), "--days", "Mon", *args],
+                                  capture_output=True, text=True)
+
+    def test_start_rounds_up_cli(self):
+        result = self.run_cli("--grid", "15", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [
+            dict(day="Mon", start="10:15", end="11:15", minutes=60)
+        ])
+
+    def test_one_minute_too_little_after_rounding(self):
+        times = ("09:00", "10:07"), ("11:14", "18:00")
+        self.assertEqual(self.monday(*times), [("10:07", "11:14", 67)])
+        self.assertEqual(self.monday(*times, grid=15), [])
+        self.assertEqual(self.monday(*times, grid=15, minimum=59), [("10:15", "11:14", 59)])
+
+    def test_exact_multiple_and_end_stay_fixed(self):
+        times = ("09:00", "10:15"), ("12:08", "18:00")
+        self.assertEqual(self.monday(*times, grid=15), [("10:15", "12:08", 113)])
+
+    def test_anchored_to_midnight(self):
+        self.assertEqual(self.monday(("17:00", "18:00"), start="09:10", grid=60),
+                         [("10:00", "17:00", 420)])
+
+    def test_no_grid_point_inside_gap(self):
+        times = ("09:00", "10:01"), ("10:14", "18:00")
+        self.assertEqual(self.monday(*times, grid=15, minimum=1), [])
+
+    def test_default_is_unchanged(self):
+        rows = app.load("example.csv")
+        self.assertEqual(app.analyze(rows, grid=1), app.analyze(rows))
+
+    def test_empty_result_suggests_aligned_gap_cli(self):
+        result = self.run_cli("--grid", "15", "--minimum", "61")
+        self.assertEqual(result.stdout.strip(),
+                         "No shared windows. Largest available gap: 60 min. Try --minimum 60.")
+
+    def test_invalid_grid_cli(self):
+        for value in ("0", "-15", "1.5"):
+            with self.subTest(value=value):
+                result = self.run_cli("--grid", value)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("grid", result.stderr.splitlines()[-1])
