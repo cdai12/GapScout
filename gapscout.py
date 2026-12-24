@@ -4,6 +4,7 @@ import re
 
 DAYS = "Mon Tue Wed Thu Fri Sat Sun".split()
 FIELDS = "person day start end"
+WINDOW_FIELDS = "day start end minutes"
 
 
 def minutes(value):
@@ -64,6 +65,15 @@ def render(slots):
     ) or "No shared windows."
 
 
+def write_csv(slots, stream):
+    import csv
+
+    columns = WINDOW_FIELDS.split()
+    writer = csv.writer(stream, lineterminator="\n")
+    writer.writerow(columns)
+    writer.writerows([slot[column] for column in columns] for slot in slots)
+
+
 def load(path):
     import csv
 
@@ -84,15 +94,19 @@ def load(path):
 def main():
     import csv
     import json
+    import sys
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file")
-    parser.add_argument("--json", action="store_true")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true")
+    output.add_argument("--csv", action="store_true", help="write day,start,end,minutes as CSV")
     parser.add_argument("--days", type=parse_days, help="show only selected days, e.g. Mon,Wed")
     options(parser)
     args = vars(parser.parse_args())
     path = args.pop("file")
     as_json = args.pop("json")
+    as_csv = args.pop("csv")
     days = args.pop("days")
     try:
         report = analyze(load(path), **args)
@@ -100,7 +114,10 @@ def main():
         parser.error(str(error))
     if days is not None:
         report = [slot for slot in report if slot["day"] in days]
-    print(json.dumps(report, indent=2) if as_json else render(report))
+    if as_csv:
+        write_csv(report, sys.stdout)
+    else:
+        print(json.dumps(report, indent=2) if as_json else render(report))
 
 
 if __name__ == "__main__":
