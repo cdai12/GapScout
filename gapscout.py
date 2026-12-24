@@ -18,16 +18,19 @@ def clock(n):
     return f"{n // 60:02}:{n % 60:02}"
 
 
-def analyze(rows, start="09:00", end="18:00", minimum=60):
+def analyze(rows, start="09:00", end="18:00", minimum=60, buffer=0):
     left, right = minutes(start), minutes(end)
     if left >= right or minimum < 1:
         raise ValueError("use a positive duration and increasing day bounds")
+    if buffer < 0:
+        raise ValueError("buffer must be zero or more minutes")
     busy = {day: [] for day in DAYS}
     for row in rows:
         day = row["day"]
         a, b = minutes(row["start"]), minutes(row["end"])
         if day not in busy or a >= b:
             raise ValueError(f"invalid meeting {row}")
+        a, b = a - buffer, b + buffer
         if a < right and b > left:
             busy[day].append((max(left, a), min(right, b)))
     slots = []
@@ -55,6 +58,8 @@ def options(parser):
     parser.add_argument("--start", default="09:00")
     parser.add_argument("--end", default="18:00")
     parser.add_argument("--minimum", type=int, default=60)
+    parser.add_argument("--buffer", type=int, default=0, metavar="N",
+                        help="minutes to block before and after each meeting")
 
 
 def render(slots):
