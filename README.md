@@ -56,6 +56,20 @@ python gapscout.py example.csv --minimum 60 --longest 2
 
 This shows Thursday and Friday's 540-minute windows.
 
+Use `--pairs` to find two different days with the same free time:
+
+```sh
+python gapscout.py example.csv --pairs --days Mon,Tue,Thu
+```
+
+This lists Monday with Thursday from 11:00 to 12:30, and Tuesday with Thursday
+from 14:00 to 18:00. Monday and Tuesday have no free time in common. Each pair
+of days is listed once with its longest shared time. The earliest one wins a
+tie. `--minimum` sets the shortest shared time to show.
+
+`--pairs` works with `--days`, `--longest` and `--json`. It cannot be combined
+with `--roster` or `--summary`.
+
 Use `--summary` to show total qualifying free minutes per day, including
 zero-minute days. Only windows meeting `--minimum` count. With `--days`,
 the summary lists only selected days, still in calendar order. Add `--json`
