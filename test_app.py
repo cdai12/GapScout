@@ -1,10 +1,12 @@
+import io
 import json
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 import unittest
-import packtally as app
+from unittest.mock import patch
+import gapscout as app
 
 
 class Tests(unittest.TestCase):
@@ -13,202 +15,383 @@ class Tests(unittest.TestCase):
         self.result = app.analyze(self.rows)
 
     def test_json(self):
-        raw = subprocess.check_output([sys.executable, "packtally.py", "example.csv", "--json"])
+        raw = subprocess.check_output([sys.executable, "gapscout.py", "example.csv", "--json"])
         self.assertEqual(json.loads(raw), self.result)
 
     def test_wrong_header(self):
         with self.assertRaises(ValueError):
             app.load("README.md")
 
-    def test_pack(self):
-        self.assertEqual(self.result["pack_g"], 3802)
+    def test_merge(self):
+        self.assertEqual(self.result[0], dict(day="Mon", start="11:00", end="12:30", minutes=90))
 
-    def test_quantity(self):
-        self.assertEqual(self.result["packed_categories_g"]["Shelter"], 1052)
+    def test_boundary(self):
+        self.assertEqual(self.result[1]["minutes"], 60)
 
-    def test_worn(self):
-        self.assertEqual(self.result["total_g"], 4422)
+    def test_blocked(self):
+        self.assertFalse(any(s["day"] == "Wed" for s in self.result))
 
-    def test_over(self):
-        self.assertEqual(app.analyze(self.rows, 3500)["remaining_g"], -302)
+    def test_clip(self):
+        self.assertEqual(app.analyze(self.rows, "11:30", "12:30")[0]["minutes"], 60)
 
-    def test_bad_count(self):
+    def test_bad_clock(self):
         with self.assertRaises(ValueError):
-            app.analyze([dict(self.rows[0], quantity="0")])
+            app.minutes("24:01")
 
-    def test_counts_cli(self):
+
+class DaysTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "schedule.csv"
+        path.write_text("person,day,start,end\nAlex,Mon,09:00,10:00\n", encoding="utf-8")
+        self.command = [sys.executable, "gapscout.py", str(path), "--days"]
+
+    def test_days_in_week_order(self):
+        output = subprocess.check_output(self.command + ["Wed,Mon"], text=True)
+        self.assertEqual([line.split()[0] for line in output.splitlines()], ["Mon", "Wed"])
+
+    def test_repeated_free_day_json(self):
+        output = subprocess.check_output(self.command + ["Wed,Wed", "--json"])
+        self.assertEqual(json.loads(output), [
+            dict(day="Wed", start="09:00", end="18:00", minutes=540)
+        ])
+
+    def test_invalid_days(self):
+        for value in ("Mon,Foo", "Mon,,Wed", ",Mon", "Wed,", ""):
+            with self.subTest(value=value):
+                result = subprocess.run(self.command + [value], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("argument --days:", result.stderr)
+
+
+class RosterTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "schedule.csv"
+        self.path.write_text(
+            "person,day,start,end\n"
+            "Sam,Tue,10:00,14:00\n"
+            "Alex,Mon,08:30,10:30\n"
+            "Alex,Wed,09:00,18:00\n"
+            "Alex,Fri,07:00,08:00\n"
+            "Sam,Mon,10:00,11:00\n"
+            "Alex,Mon,08:30,10:30\n",
+            encoding="utf-8",
+        )
+        self.command = [sys.executable, "gapscout.py", str(self.path), "--roster"]
+
+    def test_distinct_days_and_sorted_names(self):
+        output = subprocess.check_output(self.command, text=True)
+        self.assertEqual(output.splitlines(), ["Alex: 3 busy days", "Sam: 2 busy days"])
+
+    def test_roster_ignores_time_clipping_and_day_filter(self):
         output = subprocess.check_output(
-            [sys.executable, "packtally.py", "example.csv", "--counts"], text=True)
-        self.assertEqual(output.splitlines()[-1],
-                         "Units at departure: 10 packed (8 base + 2 consumable), 1 worn")
+            self.command + ["--start", "15:00", "--end", "16:00", "--days", "Wed"],
+            text=True,
+        )
+        self.assertEqual(output.splitlines(), ["Alex: 3 busy days", "Sam: 2 busy days"])
 
-    def test_worn_only_counts(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "gear.csv"
-            path.write_text("item,category,grams,quantity,kind\n"
-                            "Gloves,Clothing,40,2,worn\n", encoding="utf-8")
-            output = subprocess.check_output(
-                [sys.executable, "packtally.py", str(path), "--counts"], text=True)
-        self.assertIn("0 packed (0 base + 0 consumable), 2 worn", output)
+    def test_single_busy_day(self):
+        self.path.write_text(
+            "person,day,start,end\nLee,Sun,09:00,10:00\nLee,Sun,11:00,12:00\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(subprocess.check_output(self.command, text=True).strip(),
+                         "Lee: 1 busy day")
 
-    def test_counts_preserve_json(self):
-        command = [sys.executable, "packtally.py", "example.csv", "--json"]
-        self.assertEqual(subprocess.check_output(command + ["--counts"]),
-                         subprocess.check_output(command))
-
-    def run_shares(self, rows):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "gear.csv"
-            path.write_text("item,category,grams,quantity,kind\n" + rows, encoding="utf-8")
-            return subprocess.check_output(
-                [sys.executable, "packtally.py", str(path), "--shares"], text=True)
-
-    def test_category_shares_cli(self):
-        output = self.run_shares("Tent,Shelter,100,1,base\n"
-                                 "Water,Hydration,150,2,consumable\n"
-                                 "Boots,Footwear,500,1,worn\n")
-        shares = [line.split() for line in output.splitlines() if "%" in line]
-        self.assertEqual(shares, [["Hydration", "300", "g", "(75.0%)"],
-                                  ["Shelter", "100", "g", "(25.0%)"]])
-
-    def test_zero_pack_has_no_shares(self):
-        for row in ("Boots,Footwear,500,1,worn\n", "Map,Navigation,0,1,base\n"):
-            with self.subTest(row=row):
-                self.assertNotIn("%", self.run_shares(row))
-
-    def test_shares_preserve_json(self):
-        command = [sys.executable, "packtally.py", "example.csv", "--json"]
-        self.assertEqual(subprocess.check_output(command + ["--shares"]),
-                         subprocess.check_output(command))
-
-    def run_items(self, names, *flags):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "items.csv"
-            rows = "".join(f"{name},Gear,10,2,base\n" for name in names)
-            path.write_text("item,category,grams,quantity,kind\n" + rows, encoding="utf-8")
-            return subprocess.run([sys.executable, "packtally.py", str(path), *flags],
-                                  check=True, capture_output=True, text=True)
-
-    def test_duplicate_warning_preserves_json(self):
-        names = ["Tent", " tent ", "TENT"]
-        plain = self.run_items(names, "--json")
-        warned = self.run_items(names, "--json", "--warn-duplicates")
-        self.assertEqual(plain.stderr, "")
-        self.assertEqual(warned.stderr.splitlines(), ["warning: duplicate item 'tent'"])
-        self.assertEqual(warned.stdout, plain.stdout)
-        self.assertEqual(json.loads(warned.stdout)["pack_g"], 60)
-
-    def test_unique_item_with_multiple_units(self):
-        result = self.run_items(["Stakes"], "--warn-duplicates")
-        self.assertEqual(result.stderr, "")
-
-    def test_duplicate_warning_per_casefolded_name(self):
-        result = self.run_items(["Tent", "tent", "Straße", "STRASSE"], "--warn-duplicates")
-        self.assertEqual(result.stderr.splitlines(), ["warning: duplicate item 'tent'",
-                                                      "warning: duplicate item 'strasse'"])
-
-    def test_budget_text(self):
-        for limit, expected in [(3500, "302 g over budget"), (3802, "on budget"),
-                                (4000, "198 g under budget"), (0, "3802 g over budget")]:
-            with self.subTest(limit=limit):
-                output = app.render(app.analyze(self.rows, limit))
-                self.assertIn(expected, output.splitlines())
-                self.assertNotIn("remaining_g", output)
-
-    def test_no_limit_omits_budget(self):
-        output = app.render(self.result)
-        self.assertNotIn("budget", output)
-        self.assertNotIn("remaining_g", output)
-
-    def test_budget_cli_preserves_signed_json(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "gear.csv"
-            path.write_text("item,category,grams,quantity,kind\n"
-                            "Bag,Storage,1901,2,base\n", encoding="utf-8")
-            command = [sys.executable, "packtally.py", str(path), "--limit", "3500"]
-            output = subprocess.check_output(command, text=True)
-            self.assertIn("302 g over budget", output)
-            self.assertNotIn("-302", output)
-            raw = subprocess.check_output(command + ["--json"])
-            self.assertEqual(json.loads(raw)["remaining_g"], -302)
-
-    def test_imperial_rounding(self):
-        for grams, expected in [(0, "0 lb 0 oz"), (439, "0 lb 15 oz"),
-                                (453, "1 lb 0 oz"), (4536, "10 lb 0 oz"),
-                                (-500, "-1 lb 2 oz"), (-1, "0 lb 0 oz")]:
-            with self.subTest(grams=grams):
-                self.assertEqual(app.format_weight(grams, imperial=True), expected)
-
-    def test_imperial_cli(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "gear.csv"
-            path.write_text("item,category,grams,quantity,kind\n"
-                            "Bag,Storage,2268,2,base\n", encoding="utf-8")
-            command = [sys.executable, "packtally.py", str(path), "--limit", "4036"]
-            output = subprocess.check_output(command + ["--imperial", "--shares"], text=True)
-            self.assertRegex(output, r"pack\s+10 lb 0 oz")
-            self.assertRegex(output, r"Storage\s+10 lb 0 oz \(100.0%\)")
-            self.assertIn("1 lb 2 oz over budget", output.splitlines())
-
-    def test_imperial_preserves_json(self):
-        command = [sys.executable, "packtally.py", "example.csv", "--limit", "3500", "--json"]
-        self.assertEqual(subprocess.check_output(command + ["--imperial"]),
-                         subprocess.check_output(command))
-
-    def test_top_cli(self):
-        command = [sys.executable, "packtally.py", "example.csv", "--json", "--top"]
-        for n, expected in [(0, {}), (1, {"Water": 2000})]:
-            with self.subTest(top=n):
-                report = json.loads(subprocess.check_output(command + [str(n)]))
-                self.assertEqual(report, dict(self.result, top_packed_g=expected))
-
-    def test_negative_top(self):
-        result = subprocess.run(
-            [sys.executable, "packtally.py", "example.csv", "--top", "-1"],
-            capture_output=True, text=True)
+    def test_invalid_meeting_rejected(self):
+        self.path.write_text(
+            "person,day,start,end\nAlex,Mon,08:00,07:00\n", encoding="utf-8"
+        )
+        result = subprocess.run(self.command, capture_output=True, text=True)
         self.assertEqual(result.returncode, 2)
-        self.assertIn("--top must be nonnegative", result.stderr)
+        self.assertIn("invalid meeting", result.stderr)
         self.assertEqual(result.stdout, "")
 
-    def test_top_aggregates_before_breaking_ties(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "gear.csv"
-            path.write_text("item,category,grams,quantity,kind\n"
-                            "Tent,Shelter,50,1,base\n"
-                            "Bag,Storage,150,1,base\n"
-                            "Tent,Shelter,50,2,base\n"
-                            "Boots,Footwear,500,1,worn\n", encoding="utf-8")
-            rows = app.load(path)
-        self.assertEqual(app.analyze(rows, top=1)["top_packed_g"], {"Tent": 150})
-        ranked = app.analyze(rows, top=20)["top_packed_g"]
-        self.assertEqual(list(ranked.items()), [("Tent", 150), ("Bag", 150)])
-
-    def test_checklist_cli(self):
-        output = subprocess.check_output(
-            [sys.executable, "packtally.py", "example.csv", "--checklist"], text=True)
-        self.assertEqual(output.splitlines(), [
-            "## Shelter", "- [ ] Tent × 1", "- [ ] Stakes × 6", "",
-            "## Storage", "- [ ] Pack × 1", "",
-            "## Hydration", "- [ ] Water × 2", "",
-            "## Footwear", "- [ ] Shoes × 1 (worn)"])
-
-    def test_checklist_escapes_names_and_preserves_rows(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "gear.csv"
-            path.write_text("item,category,grams,quantity,kind\n"
-                            "Hat [warm],Clothing & gear,50,1,worn\n"
-                            "Bottle,Food,100,2,consumable\n"
-                            "Hat [warm],Clothing & gear,50,2,base\n", encoding="utf-8")
-            output = subprocess.check_output(
-                [sys.executable, "packtally.py", str(path), "--checklist"], text=True)
-        self.assertEqual(output.splitlines(), [
-            r"## Clothing \& gear", r"- [ ] Hat \[warm\] × 1 (worn)",
-            r"- [ ] Hat \[warm\] × 2", "", "## Food", "- [ ] Bottle × 2"])
-
-    def test_checklist_conflicts_with_json(self):
-        result = subprocess.run(
-            [sys.executable, "packtally.py", "example.csv", "--checklist", "--json"],
-            capture_output=True, text=True)
+    def test_roster_and_json_are_mutually_exclusive(self):
+        result = subprocess.run(self.command + ["--json"], capture_output=True, text=True)
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, "")
         self.assertIn("not allowed with argument", result.stderr)
+
+
+class LongestTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "schedule.csv"
+        path.write_text(
+            "person,day,start,end\n"
+            "Alex,Tue,09:00,12:00\n"
+            "Alex,Wed,09:00,10:00\n"
+            "Alex,Mon,11:00,12:00\n",
+            encoding="utf-8",
+        )
+        self.command = [
+            sys.executable, "gapscout.py", str(path),
+            "--start", "09:00", "--end", "14:00", "--days", "Wed,Tue,Mon",
+        ]
+        self.ranked = [
+            dict(day="Wed", start="10:00", end="14:00", minutes=240),
+            dict(day="Mon", start="09:00", end="11:00", minutes=120),
+            dict(day="Mon", start="12:00", end="14:00", minutes=120),
+            dict(day="Tue", start="12:00", end="14:00", minutes=120),
+        ]
+
+    def test_tie_at_cutoff_json(self):
+        output = subprocess.check_output(self.command + ["--longest", "3", "--json"])
+        self.assertEqual(json.loads(output), self.ranked[:3])
+
+    def test_larger_than_result_count(self):
+        output = subprocess.check_output(self.command + ["--longest", "20", "--json"])
+        self.assertEqual(json.loads(output), self.ranked)
+
+    def test_ranked_text(self):
+        output = subprocess.check_output(self.command + ["--longest", "2"], text=True)
+        self.assertEqual(
+            output.splitlines(),
+            ["Wed  10:00 – 14:00  (240 min)", "Mon  09:00 – 11:00  (120 min)"],
+        )
+
+    def test_empty_result(self):
+        output = subprocess.check_output(
+            self.command + ["--minimum", "301", "--longest", "2", "--json"]
+        )
+        self.assertEqual(json.loads(output), [])
+
+    def test_invalid_limits(self):
+        for value in ("0", "-1"):
+            with self.subTest(value=value):
+                result = subprocess.run(
+                    self.command + ["--longest", value], capture_output=True, text=True
+                )
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("--longest must be positive", result.stderr)
+
+    def test_roster_conflict(self):
+        result = subprocess.run(
+            self.command + ["--longest", "2", "--roster"], capture_output=True, text=True
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--longest cannot be combined with --roster", result.stderr)
+
+
+class AmPmTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "schedule.csv"
+        path.write_text(
+            "person,day,start,end\n"
+            "Alex,Mon,12:00,13:00\n"
+            "Alex,Tue,00:00,09:05\n",
+            encoding="utf-8",
+        )
+        self.command = [
+            sys.executable, "gapscout.py", str(path),
+            "--start", "00:00", "--end", "24:00", "--days", "Mon,Tue",
+        ]
+
+    def test_midnight_noon_and_next_midnight_cli(self):
+        output = subprocess.check_output(self.command + ["--am-pm"], text=True)
+        self.assertEqual(output.splitlines(), [
+            "Mon  12 AM – 12 PM  (720 min)",
+            "Mon  1 PM – 12 AM (next day)  (660 min)",
+            "Tue  9:05 AM – 12 AM (next day)  (895 min)",
+        ])
+
+    def test_json_unchanged(self):
+        original = subprocess.check_output(self.command + ["--json"])
+        formatted = subprocess.check_output(self.command + ["--json", "--am-pm"])
+        self.assertEqual(formatted, original)
+
+    def test_render_does_not_modify_slots(self):
+        slots = [dict(day="Mon", start="12:05", end="13:10", minutes=65)]
+        self.assertEqual(app.render(slots, am_pm=True), "Mon  12:05 PM – 1:10 PM  (65 min)")
+        self.assertEqual(app.render(slots), "Mon  12:05 – 13:10  (65 min)")
+
+    def test_ranked_output(self):
+        output = subprocess.check_output(
+            self.command + ["--longest", "1", "--am-pm"], text=True
+        )
+        self.assertEqual(output.strip(), "Tue  9:05 AM – 12 AM (next day)  (895 min)")
+
+    def test_empty_output(self):
+        output = subprocess.check_output(
+            self.command + ["--minimum", "1441", "--am-pm"], text=True
+        )
+        self.assertEqual(output.strip(),
+                         "No shared windows. Largest available gap: 895 min. Try --minimum 895.")
+
+    def test_roster_unchanged(self):
+        original = subprocess.check_output(self.command + ["--roster"])
+        formatted = subprocess.check_output(self.command + ["--roster", "--am-pm"])
+        self.assertEqual(formatted, original)
+
+
+class SummaryTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "schedule.csv"
+        path.write_text(
+            "person,day,start,end\n"
+            "Alex,Mon,09:00,11:00\n"
+            "Alex,Mon,12:30,18:00\n"
+            "Alex,Tue,10:00,14:00\n"
+            "Alex,Wed,09:00,18:00\n",
+            encoding="utf-8",
+        )
+        self.command = [sys.executable, "gapscout.py", str(path), "--summary"]
+        self.expected = dict(Mon=90, Tue=300, Wed=0, Thu=540, Fri=540, Sat=540, Sun=540)
+
+    def test_daily_totals_text(self):
+        output = subprocess.check_output(self.command, text=True)
+        self.assertEqual(output.splitlines(), [
+            f"{day}: {total} min" for day, total in self.expected.items()
+        ])
+
+    def test_daily_totals_json(self):
+        output = subprocess.check_output(self.command + ["--json"])
+        report = json.loads(output)
+        self.assertEqual(report, self.expected)
+        self.assertEqual(list(report), app.DAYS)
+
+    def test_minimum_excludes_short_windows(self):
+        output = subprocess.check_output(self.command + ["--minimum", "91", "--json"])
+        self.assertEqual(json.loads(output), dict(self.expected, Mon=0, Tue=240))
+
+    def test_no_qualifying_windows(self):
+        output = subprocess.check_output(self.command + ["--minimum", "541", "--json"])
+        self.assertEqual(json.loads(output), dict.fromkeys(app.DAYS, 0))
+
+    def test_selected_days_include_zero(self):
+        output = subprocess.check_output(self.command + ["--days", "Wed,Mon", "--json"])
+        self.assertEqual(list(json.loads(output).items()), [("Mon", 90), ("Wed", 0)])
+
+    def test_summary_conflicts(self):
+        for flags in (["--roster"], ["--longest", "1"]):
+            with self.subTest(flags=flags):
+                result = subprocess.run(self.command + flags, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("--summary cannot be combined", result.stderr)
+
+
+class EmptyResultTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "schedule.csv"
+        self.command = [sys.executable, "gapscout.py", str(self.path)]
+
+    def write_schedule(self, meetings):
+        self.path.write_text(
+            "person,day,start,end\n" + "".join(
+                f"Alex,{day},{start},{end}\n" for day, start, end in meetings
+            ),
+            encoding="utf-8",
+        )
+
+    def test_fully_blocked_week(self):
+        self.write_schedule((day, "09:00", "18:00") for day in app.DAYS)
+        output = subprocess.check_output(self.command, text=True)
+        self.assertEqual(output.strip(), "No shared windows. Largest available gap: 0 min.")
+
+    def test_59_minute_opening_cli(self):
+        self.write_schedule([("Mon", "09:00", "17:01")])
+        output = subprocess.check_output(self.command + ["--days", "Mon"], text=True)
+        self.assertEqual(output.strip(),
+                         "No shared windows. Largest available gap: 59 min. Try --minimum 59.")
+
+    def test_meetings_outside_chosen_bounds(self):
+        self.write_schedule([("Mon", "07:00", "09:00"), ("Mon", "10:00", "11:00")])
+        output = subprocess.check_output(
+            self.command + ["--days", "Mon", "--end", "10:00", "--minimum", "61"],
+            text=True,
+        )
+        self.assertEqual(output.strip(),
+                         "No shared windows. Largest available gap: 60 min. Try --minimum 60.")
+
+    def test_clipped_and_overlapping_meetings(self):
+        self.write_schedule([
+            ("Mon", "08:00", "09:10"),
+            ("Mon", "09:05", "09:20"),
+            ("Mon", "09:45", "11:00"),
+        ])
+        output = subprocess.check_output(
+            self.command + ["--days", "Mon", "--end", "10:00"], text=True
+        )
+        self.assertEqual(output.strip(),
+                         "No shared windows. Largest available gap: 25 min. Try --minimum 25.")
+
+    def test_empty_json_and_summary_unchanged(self):
+        self.write_schedule([("Mon", "09:00", "17:01")])
+        raw = subprocess.check_output(self.command + ["--days", "Mon", "--json"])
+        self.assertEqual(raw, b"[]\n")
+        raw = subprocess.check_output(
+            self.command + ["--days", "Mon", "--summary", "--json"]
+        )
+        self.assertEqual(json.loads(raw), {"Mon": 0})
+
+
+class StdinTests(unittest.TestCase):
+    def setUp(self):
+        self.command = [sys.executable, "-X", "utf8", "gapscout.py", "-", "--json"]
+
+    def test_example_pipe_matches_file_json(self):
+        expected = subprocess.check_output(
+            [sys.executable, "gapscout.py", "example.csv", "--json"]
+        )
+        output = subprocess.check_output(self.command, input=Path("example.csv").read_bytes())
+        self.assertEqual(output, expected)
+
+    def test_wrong_header(self):
+        result = subprocess.run(self.command, input="wrong,day,start,end\n",
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("expected header", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_short_row(self):
+        result = subprocess.run(self.command, input="person,day,start,end\nAlex,Mon,09:00\n",
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("missing or extra field", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_malformed_csv_and_no_rows(self):
+        for data, error in (
+            ('person,day,start,end\n"Alex,Mon,09:00,10:00\n', "unexpected end of data"),
+            ("person,day,start,end\n", "no data rows"),
+        ):
+            with self.subTest(data=data):
+                result = subprocess.run(self.command, input=data, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(error, result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_bom_and_quoted_header_match_file(self):
+        data = '\ufeff"person",day,start,end\r\n"Alex, Jr.",Mon,09:00,10:00\r\n'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "schedule.csv"
+            path.write_bytes(data.encode("utf-8"))
+            expected = subprocess.check_output(
+                [sys.executable, "gapscout.py", str(path), "--json"]
+            )
+        output = subprocess.check_output(self.command, input=data.encode("utf-8"))
+        self.assertEqual(output, expected)
+
+    def test_stdin_stays_open(self):
+        for data in ("person,day,start,end\nAlex,Mon,09:00,10:00\n", "wrong\n"):
+            with self.subTest(data=data):
+                with io.StringIO(data) as stream, patch("sys.stdin", stream):
+                    if data.startswith("person"):
+                        self.assertEqual(app.load("-"), [
+                            dict(person="Alex", day="Mon", start="09:00", end="10:00")
+                        ])
+                    else:
+                        with self.assertRaises(ValueError):
+                            app.load("-")
+                    self.assertFalse(stream.closed)
