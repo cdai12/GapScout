@@ -18,10 +18,14 @@ def clock(n):
     return f"{n // 60:02}:{n % 60:02}"
 
 
-def analyze(rows, start="09:00", end="18:00", minimum=60):
+def analyze(rows, start="09:00", end="18:00", minimum=60, session=None):
     left, right = minutes(start), minutes(end)
     if left >= right or minimum < 1:
         raise ValueError("use a positive duration and increasing day bounds")
+    if session is not None:
+        if session < 1:
+            raise ValueError("session must be a positive number of minutes")
+        minimum = session
     busy = {day: [] for day in DAYS}
     for row in rows:
         day = row["day"]
@@ -35,8 +39,10 @@ def analyze(rows, start="09:00", end="18:00", minimum=60):
         cursor = left
         for a, b in sorted(intervals) + [(right, right)]:
             if a - cursor >= minimum:
-                slots.append(dict(day=day, start=clock(cursor), end=clock(a),
-                                  minutes=a - cursor))
+                length = session or a - cursor
+                for begin in range(cursor, a - length + 1, length):
+                    slots.append(dict(day=day, start=clock(begin), end=clock(begin + length),
+                                      minutes=length))
             cursor = max(cursor, b)
     return slots
 
@@ -55,6 +61,8 @@ def options(parser):
     parser.add_argument("--start", default="09:00")
     parser.add_argument("--end", default="18:00")
     parser.add_argument("--minimum", type=int, default=60)
+    parser.add_argument("--session", type=int, metavar="N",
+                        help="split windows into N-minute sessions, replaces --minimum")
 
 
 def clock12(value):
@@ -66,11 +74,11 @@ def clock12(value):
     return f"{time} {suffix}" + (" (next day)" if hour == 24 else "")
 
 
-def render(slots, am_pm=False, largest_gap=None):
+def render(slots, am_pm=False, largest_gap=None, option="--minimum"):
     if not slots and largest_gap is not None:
         message = f"No shared windows. Largest available gap: {largest_gap} min."
         if largest_gap:
-            message += f" Try --minimum {largest_gap}."
+            message += f" Try {option} {largest_gap}."
         return message
     endpoint = clock12 if am_pm else str
     return "\n".join(
@@ -182,13 +190,14 @@ def main():
     largest_gap = None
     if not as_json and not report:
         # Reuse the clipped interval calculation without the requested minimum.
-        gaps = analyze(rows, **{**args, "minimum": 1})
+        gaps = analyze(rows, **{**args, "minimum": 1, "session": None})
         largest_gap = max(
             (slot["minutes"] for slot in gaps if days is None or slot["day"] in days),
             default=0,
         )
     print(json.dumps(report, indent=2) if as_json else
-          render(report, am_pm=am_pm, largest_gap=largest_gap))
+          render(report, am_pm=am_pm, largest_gap=largest_gap,
+                 option="--minimum" if args["session"] is None else "--session"))
 
 
 if __name__ == "__main__":
