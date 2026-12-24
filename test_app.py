@@ -61,3 +61,62 @@ class DaysTests(unittest.TestCase):
                 result = subprocess.run(self.command + [value], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn("argument --days:", result.stderr)
+
+
+class BufferTests(unittest.TestCase):
+    def rows(self, *times):
+        return [dict(person="Alex", day="Mon", start=a, end=b) for a, b in times]
+
+    def monday(self, rows, **settings):
+        return [s for s in app.analyze(rows, **settings) if s["day"] == "Mon"]
+
+    def run_cli(self, rows, *flags):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "schedule.csv"
+            lines = [",".join(row.values()) for row in rows]
+            path.write_text("\n".join(["person,day,start,end", *lines]), encoding="utf-8")
+            return subprocess.run([sys.executable, "gapscout.py", str(path), *flags],
+                                  capture_output=True, text=True)
+
+    def test_sample_gap_shrinks(self):
+        self.assertEqual(self.monday(app.load("example.csv"), buffer=10), [
+            dict(day="Mon", start="11:10", end="12:20", minutes=70)
+        ])
+
+    def test_zero_is_unchanged(self):
+        rows = app.load("example.csv")
+        self.assertEqual(app.analyze(rows, buffer=0), app.analyze(rows))
+
+    def test_meetings_outside_bounds(self):
+        rows = self.rows(("08:00", "08:55"), ("18:05", "19:00"))
+        self.assertEqual(self.monday(rows, buffer=10), [
+            dict(day="Mon", start="09:05", end="17:55", minutes=530)
+        ])
+        self.assertEqual(self.monday(rows, buffer=5), [
+            dict(day="Mon", start="09:00", end="18:00", minutes=540)
+        ])
+
+    def test_clips_to_full_day(self):
+        rows = self.rows(("00:05", "01:00"), ("23:00", "23:55"))
+        self.assertEqual(self.monday(rows, start="00:00", end="24:00", buffer=10), [
+            dict(day="Mon", start="01:10", end="22:50", minutes=1300)
+        ])
+
+    def test_buffers_merge(self):
+        rows = self.rows(("09:00", "10:00"), ("10:15", "18:00"))
+        self.assertEqual(self.monday(rows, minimum=1)[0]["minutes"], 15)
+        self.assertEqual(self.monday(rows, minimum=1, buffer=10), [])
+
+    def test_cli_json(self):
+        result = self.run_cli(self.rows(("08:00", "08:55")), "--buffer", "10", "--days", "Mon", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [
+            dict(day="Mon", start="09:05", end="18:00", minutes=535)
+        ])
+
+    def test_cli_rejects_bad_values(self):
+        for value in ("-1", "1.5", "ten"):
+            with self.subTest(value=value):
+                result = self.run_cli(self.rows(("09:00", "10:00")), "--buffer", value)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("buffer", result.stderr.splitlines()[-1])
