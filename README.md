@@ -9,6 +9,7 @@ Use Python 3.10 or newer from this folder. No dependencies, accounts or network 
 ```sh
 python gapscout.py example.csv --minimum 60
 python gapscout.py example.csv --days Wed,Mon
+python gapscout.py example.csv --roster
 python gapscout.py example.csv --json
 python gapscout.py --help
 ```
@@ -16,9 +17,52 @@ python gapscout.py --help
 Monday has one qualifying window from 11:00 to 12:30. Alex and Sam overlap in the morning, so their blocks merge.
 
 Use `--days` with a comma-separated list of day names (Mon through Sun).
-Text and JSON results follow calendar order, with repeated days counted once.
+By default, text and JSON results follow calendar order, with repeated days counted once.
 Unknown names and empty entries are errors. In the example above, Wednesday
 is fully booked, so `--days Wed,Mon` shows only Monday's window.
+
+Use `--longest N` to show up to N qualifying windows, longest first.
+N must be a positive integer. Ties retain calendar and start-time order,
+and ranking applies after any `--days` filter. Both text and JSON support
+this option.
+
+```sh
+python gapscout.py example.csv --minimum 60 --longest 2
+```
+
+This shows Thursday and Friday's 540-minute windows.
+
+Use `--summary` to show total qualifying free minutes per day, including
+zero-minute days. Only windows meeting `--minimum` count. With `--days`,
+the summary lists only selected days, still in calendar order. Add `--json`
+to return an object mapping day names to integer minutes.
+
+```sh
+python gapscout.py example.csv --summary
+python gapscout.py example.csv --minimum 91 --summary --json
+```
+
+With default settings, Monday has 90 qualifying minutes and Wednesday
+has zero. With a minimum of 91 minutes, Monday also has zero.
+The summary cannot be combined with `--roster` or `--longest`; it totals
+all qualifying windows rather than a ranked shortlist.
+
+Use `--am-pm` to display window endpoints with a 12-hour clock:
+
+```sh
+python gapscout.py example.csv --minimum 60 --am-pm
+```
+
+Midnight is 12 AM, noon is 12 PM, and an end time of 24:00 is shown as
+12 AM (next day). Nonzero minutes are retained (for example, 9:05 AM).
+Input times, durations, JSON output and roster output stay unchanged.
+
+Use `--roster` instead of the normal window display to list each person
+alphabetically with their number of distinct busy days. Repeated meetings
+on the same day count once. The roster covers the entire validated schedule,
+including meetings outside the selected hours or `--days` filter.
+The example lists Alex and Sam with two busy days each.
+`--roster` is a text-only output mode and cannot be combined with `--json` or `--longest`.
 
 ## Bring your own data
 

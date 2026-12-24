@@ -57,11 +57,44 @@ def options(parser):
     parser.add_argument("--minimum", type=int, default=60)
 
 
-def render(slots):
+def clock12(value):
+    hour, minute = divmod(minutes(value), 60)
+    suffix = "AM" if hour % 24 < 12 else "PM"
+    time = str(hour % 12 or 12)
+    if minute:
+        time += f":{minute:02d}"
+    return f"{time} {suffix}" + (" (next day)" if hour == 24 else "")
+
+
+def render(slots, am_pm=False):
+    endpoint = clock12 if am_pm else str
     return "\n".join(
-        f"{s['day']}  {s['start']} – {s['end']}  ({s['minutes']} min)"
+        f"{s['day']}  {endpoint(s['start'])} – {endpoint(s['end'])}  ({s['minutes']} min)"
         for s in slots
     ) or "No shared windows."
+
+
+def summarize(slots):
+    totals = dict.fromkeys(DAYS, 0)
+    for slot in slots:
+        totals[slot["day"]] += slot["minutes"]
+    return totals
+
+
+def render_summary(totals):
+    return "\n".join(f"{day}: {total} min" for day, total in totals.items())
+
+
+def render_roster(rows):
+    busy_days = {}
+    for row in rows:
+        busy_days.setdefault(row["person"], set()).add(row["day"])
+    lines = []
+    for person in sorted(busy_days):
+        count = len(busy_days[person])
+        unit = "day" if count == 1 else "days"
+        lines.append(f"{person}: {count} busy {unit}")
+    return "\n".join(lines)
 
 
 def load(path):
@@ -87,20 +120,50 @@ def main():
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file")
-    parser.add_argument("--json", action="store_true")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true")
+    output.add_argument("--roster", action="store_true",
+                        help="list people and counts of distinct busy days")
     parser.add_argument("--days", type=parse_days, help="show only selected days, e.g. Mon,Wed")
+    parser.add_argument("--longest", type=int, metavar="N",
+                        help="show up to N longest shared windows")
+    parser.add_argument("--summary", action="store_true", help="show qualifying minutes by day")
+    parser.add_argument("--am-pm", action="store_true", help="display times using a 12-hour clock")
     options(parser)
     args = vars(parser.parse_args())
     path = args.pop("file")
     as_json = args.pop("json")
+    am_pm = args.pop("am_pm")
+    summary = args.pop("summary")
+    roster = args.pop("roster")
     days = args.pop("days")
+    longest = args.pop("longest")
+    if longest is not None and longest < 1:
+        parser.error("--longest must be positive")
+    if roster and longest is not None:
+        parser.error("--longest cannot be combined with --roster")
+    if summary and (roster or longest is not None):
+        parser.error("--summary cannot be combined with --roster or --longest")
     try:
-        report = analyze(load(path), **args)
+        rows = load(path)
+        report = analyze(rows, **args)
     except (OSError, ValueError, csv.Error, OverflowError) as error:
         parser.error(str(error))
+    if roster:
+        # Use the validated original rows, not the time-clipped windows.
+        print(render_roster(rows))
+        return
     if days is not None:
         report = [slot for slot in report if slot["day"] in days]
-    print(json.dumps(report, indent=2) if as_json else render(report))
+    if summary:
+        totals = summarize(report)
+        if days is not None:
+            totals = {day: total for day, total in totals.items() if day in days}
+        print(json.dumps(totals, indent=2) if as_json else render_summary(totals))
+        return
+    if longest is not None:
+        report = sorted(report, key=lambda slot: slot["minutes"], reverse=True)[:longest]
+    print(json.dumps(report, indent=2) if as_json else render(report, am_pm=am_pm))
 
 
 if __name__ == "__main__":
