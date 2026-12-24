@@ -61,3 +61,55 @@ class DaysTests(unittest.TestCase):
                 result = subprocess.run(self.command + [value], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn("argument --days:", result.stderr)
+
+
+class RosterTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "schedule.csv"
+        self.path.write_text(
+            "person,day,start,end\n"
+            "Sam,Tue,10:00,14:00\n"
+            "Alex,Mon,08:30,10:30\n"
+            "Alex,Wed,09:00,18:00\n"
+            "Alex,Fri,07:00,08:00\n"
+            "Sam,Mon,10:00,11:00\n"
+            "Alex,Mon,08:30,10:30\n",
+            encoding="utf-8",
+        )
+        self.command = [sys.executable, "gapscout.py", str(self.path), "--roster"]
+
+    def test_distinct_days_and_sorted_names(self):
+        output = subprocess.check_output(self.command, text=True)
+        self.assertEqual(output.splitlines(), ["Alex: 3 busy days", "Sam: 2 busy days"])
+
+    def test_roster_ignores_time_clipping_and_day_filter(self):
+        output = subprocess.check_output(
+            self.command + ["--start", "15:00", "--end", "16:00", "--days", "Wed"],
+            text=True,
+        )
+        self.assertEqual(output.splitlines(), ["Alex: 3 busy days", "Sam: 2 busy days"])
+
+    def test_single_busy_day(self):
+        self.path.write_text(
+            "person,day,start,end\nLee,Sun,09:00,10:00\nLee,Sun,11:00,12:00\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(subprocess.check_output(self.command, text=True).strip(),
+                         "Lee: 1 busy day")
+
+    def test_invalid_meeting_rejected(self):
+        self.path.write_text(
+            "person,day,start,end\nAlex,Mon,08:00,07:00\n", encoding="utf-8"
+        )
+        result = subprocess.run(self.command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("invalid meeting", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_roster_and_json_are_mutually_exclusive(self):
+        result = subprocess.run(self.command + ["--json"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("not allowed with argument", result.stderr)
