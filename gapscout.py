@@ -65,20 +65,33 @@ def render(slots):
 
 
 def load(path):
+    if path == "-":
+        import io
+        import sys
+
+        stream = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8-sig", newline="")
+        try:
+            return read_rows(stream)
+        finally:
+            stream.detach()
+    with open(path, encoding="utf-8-sig", newline="") as stream:
+        return read_rows(stream)
+
+
+def read_rows(stream):
     import csv
 
-    with open(path, encoding="utf-8-sig", newline="") as stream:
-        reader = csv.DictReader(stream, strict=True)
-        if reader.fieldnames != FIELDS.split():
-            raise ValueError(f"expected header {','.join(FIELDS.split())}")
-        rows = []
-        for row in reader:
-            if None in row or not all(v and v.strip() for v in row.values()):
-                raise ValueError(f"missing or extra field near line {reader.line_num}")
-            rows.append({k: v.strip() for k, v in row.items()})
-        if not rows:
-            raise ValueError("no data rows")
-        return rows
+    reader = csv.DictReader(stream, strict=True)
+    if reader.fieldnames != FIELDS.split():
+        raise ValueError(f"expected header {','.join(FIELDS.split())}")
+    rows = []
+    for row in reader:
+        if None in row or not all(v and v.strip() for v in row.values()):
+            raise ValueError(f"missing or extra field near line {reader.line_num}")
+        rows.append({k: v.strip() for k, v in row.items()})
+    if not rows:
+        raise ValueError("no data rows")
+    return rows
 
 
 def main():

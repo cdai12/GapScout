@@ -61,3 +61,20 @@ class DaysTests(unittest.TestCase):
                 result = subprocess.run(self.command + [value], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn("argument --days:", result.stderr)
+
+
+class StdinTests(unittest.TestCase):
+    command = [sys.executable, "gapscout.py"]
+
+    def test_stdin_matches_file_input(self):
+        data = b"\xef\xbb\xbf" + Path("example.csv").read_bytes()
+        expected = subprocess.check_output(self.command + ["example.csv", "--json"])
+        actual = subprocess.check_output(self.command + ["-", "--json"], input=data)
+        self.assertEqual(actual, expected)
+
+    def test_invalid_stdin_exits_two(self):
+        for data in (b"wrong,header\n", b"\xff"):
+            with self.subTest(data=data):
+                result = subprocess.run(self.command + ["-"], input=data, capture_output=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(b"expected header" if data.startswith(b"wrong") else b"decode", result.stderr)
