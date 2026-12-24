@@ -18,7 +18,7 @@ def clock(n):
     return f"{n // 60:02}:{n % 60:02}"
 
 
-def analyze(rows, start="09:00", end="18:00", minimum=60):
+def analyze(rows, start="09:00", end="18:00", minimum=60, overnight=False):
     left, right = minutes(start), minutes(end)
     if left >= right or minimum < 1:
         raise ValueError("use a positive duration and increasing day bounds")
@@ -26,10 +26,15 @@ def analyze(rows, start="09:00", end="18:00", minimum=60):
     for row in rows:
         day = row["day"]
         a, b = minutes(row["start"]), minutes(row["end"])
-        if day not in busy or a >= b:
+        if day not in busy or a == b or (a > b and not overnight):
             raise ValueError(f"invalid meeting {row}")
-        if a < right and b > left:
-            busy[day].append((max(left, a), min(right, b)))
+        parts = [(day, a, b)]
+        if a > b:
+            following = DAYS[(DAYS.index(day) + 1) % 7]
+            parts = [(day, a, 1440), (following, 0, b)]
+        for day, a, b in parts:
+            if a < b and a < right and b > left:
+                busy[day].append((max(left, a), min(right, b)))
     slots = []
     for day, intervals in busy.items():
         cursor = left
@@ -55,6 +60,8 @@ def options(parser):
     parser.add_argument("--start", default="09:00")
     parser.add_argument("--end", default="18:00")
     parser.add_argument("--minimum", type=int, default=60)
+    parser.add_argument("--overnight", action="store_true",
+                        help="let meetings that end before they start run into the next day")
 
 
 def render(slots):
