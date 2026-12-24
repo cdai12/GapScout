@@ -101,7 +101,25 @@ Sam,Tue,10:00,14:00
 Alex,Wed,09:00,18:00
 ```
 
-Each row blocks a weekly interval for one person in a shared local time zone. Use Mon through Sun and 24-hour HH:MM times. The end is exclusive. Split overnight meetings at 24:00. Missing days count as free, so check that everyone supplied their full schedule. Default hours are 09:00 to 18:00 all week. Use --start and --end to narrow them.
+Each row blocks a weekly interval for one person in a shared local time zone. Use Mon through Sun and 24-hour HH:MM times. The end is exclusive. Split overnight meetings at 24:00, or use `--overnight`. Missing days count as free, so check that everyone supplied their full schedule. Default hours are 09:00 to 18:00 all week. Use --start and --end to narrow them.
+
+## Overnight meetings
+
+Add `--overnight` to accept meetings that end after midnight. Save this as
+`night.csv`:
+
+```csv
+person,day,start,end
+Alex,Sun,23:00,01:00
+```
+
+```sh
+python gapscout.py night.csv --start 00:00 --end 24:00 --overnight --days Mon,Sun
+```
+
+The meeting blocks Sunday from 23:00 and Monday until 01:00. Sunday night always
+runs into Monday of the same weekly timetable. Without the flag, an end time
+before the start is an error. Equal start and end times are always an error.
 
 ## Contribute
 
