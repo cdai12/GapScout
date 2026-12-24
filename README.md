@@ -56,6 +56,21 @@ python gapscout.py example.csv --minimum 60 --longest 2
 
 This shows Thursday and Friday's 540-minute windows.
 
+Use `--quorum K` to find windows where at least K people are free:
+
+```sh
+python gapscout.py example.csv --quorum 1 --days Wed
+```
+
+Alex is booked all Wednesday, so this shows the full day with Sam's name next
+to it. A new window starts whenever the group of free people changes, even if
+the number of people stays the same. `--minimum` applies to each of these
+windows. JSON adds a `people` list to each window.
+
+K can be from 1 up to the number of people in the file. Someone with no
+meetings has no rows, so they are not counted. `--quorum` works with `--days`
+and `--longest` but not with `--roster` or `--summary`.
+
 Use `--summary` to show total qualifying free minutes per day, including
 zero-minute days. Only windows meeting `--minimum` count. With `--days`,
 the summary lists only selected days, still in calendar order. Add `--json`

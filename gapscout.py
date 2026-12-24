@@ -18,26 +18,55 @@ def clock(n):
     return f"{n // 60:02}:{n % 60:02}"
 
 
-def analyze(rows, start="09:00", end="18:00", minimum=60):
+def read_meetings(rows, start, end, minimum):
+    """Validate the input and clip meetings to the chosen hours."""
     left, right = minutes(start), minutes(end)
     if left >= right or minimum < 1:
         raise ValueError("use a positive duration and increasing day bounds")
-    busy = {day: [] for day in DAYS}
+    meetings = {day: [] for day in DAYS}
     for row in rows:
         day = row["day"]
         a, b = minutes(row["start"]), minutes(row["end"])
-        if day not in busy or a >= b:
+        if day not in meetings or a >= b:
             raise ValueError(f"invalid meeting {row}")
         if a < right and b > left:
-            busy[day].append((max(left, a), min(right, b)))
+            meetings[day].append((max(left, a), min(right, b), row["person"]))
+    return left, right, meetings
+
+
+def analyze(rows, start="09:00", end="18:00", minimum=60):
+    left, right, busy = read_meetings(rows, start, end, minimum)
     slots = []
     for day, intervals in busy.items():
         cursor = left
-        for a, b in sorted(intervals) + [(right, right)]:
+        for a, b in sorted((a, b) for a, b, _ in intervals) + [(right, right)]:
             if a - cursor >= minimum:
                 slots.append(dict(day=day, start=clock(cursor), end=clock(a),
                                   minutes=a - cursor))
             cursor = max(cursor, b)
+    return slots
+
+
+def find_quorum(rows, quorum, start="09:00", end="18:00", minimum=60):
+    """Find windows where enough people are free, split when the group changes."""
+    left, right, meetings = read_meetings(rows, start, end, minimum)
+    everyone = sorted({row["person"] for row in rows})
+    if not 1 <= quorum <= len(everyone):
+        raise ValueError(f"quorum must be between 1 and {len(everyone)}")
+    slots = []
+    for day, busy in meetings.items():
+        edges = sorted({left, right}.union(*((a, b) for a, b, _ in busy)))
+        windows = []
+        for a, b in zip(edges, edges[1:]):
+            away = {person for x, y, person in busy if x < b and y > a}
+            group = [person for person in everyone if person not in away]
+            if windows and windows[-1][2] == group:
+                windows[-1][1] = b
+            else:
+                windows.append([a, b, group])
+        slots.extend(dict(day=day, start=clock(a), end=clock(b), minutes=b - a, people=group)
+                     for a, b, group in windows
+                     if len(group) >= quorum and b - a >= minimum)
     return slots
 
 
@@ -75,6 +104,7 @@ def render(slots, am_pm=False, largest_gap=None):
     endpoint = clock12 if am_pm else str
     return "\n".join(
         f"{s['day']}  {endpoint(s['start'])} – {endpoint(s['end'])}  ({s['minutes']} min)"
+        + (f"  {', '.join(s['people'])}" if "people" in s else "")
         for s in slots
     ) or "No shared windows."
 
@@ -145,6 +175,8 @@ def main():
                         help="show up to N longest shared windows")
     parser.add_argument("--summary", action="store_true", help="show qualifying minutes by day")
     parser.add_argument("--am-pm", action="store_true", help="display times using a 12-hour clock")
+    parser.add_argument("--quorum", type=int, metavar="K",
+                        help="show windows where at least K people are free, and who they are")
     options(parser)
     args = vars(parser.parse_args())
     path = args.pop("file")
@@ -154,15 +186,24 @@ def main():
     roster = args.pop("roster")
     days = args.pop("days")
     longest = args.pop("longest")
+    quorum = args.pop("quorum")
     if longest is not None and longest < 1:
         parser.error("--longest must be positive")
     if roster and longest is not None:
         parser.error("--longest cannot be combined with --roster")
     if summary and (roster or longest is not None):
         parser.error("--summary cannot be combined with --roster or --longest")
+    if quorum is not None and (roster or summary):
+        parser.error("--quorum cannot be combined with --roster or --summary")
+
+    def search(**bounds):
+        if quorum is None:
+            return analyze(rows, **bounds)
+        return find_quorum(rows, quorum, **bounds)
+
     try:
         rows = load(path)
-        report = analyze(rows, **args)
+        report = search(**args)
     except (OSError, ValueError, csv.Error, OverflowError) as error:
         parser.error(str(error))
     if roster:
@@ -182,7 +223,7 @@ def main():
     largest_gap = None
     if not as_json and not report:
         # Reuse the clipped interval calculation without the requested minimum.
-        gaps = analyze(rows, **{**args, "minimum": 1})
+        gaps = search(**{**args, "minimum": 1})
         largest_gap = max(
             (slot["minutes"] for slot in gaps if days is None or slot["day"] in days),
             default=0,

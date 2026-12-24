@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -395,3 +396,79 @@ class StdinTests(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             app.load("-")
                     self.assertFalse(stream.closed)
+
+
+class QuorumTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = [
+            dict(person="Alex", day="Mon", start="09:00", end="11:00"),
+            dict(person="Sam", day="Mon", start="11:00", end="13:00"),
+            dict(person="Lee", day="Mon", start="13:00", end="15:00"),
+        ]
+
+    def monday(self, quorum, rows=None, **options):
+        slots = app.find_quorum(rows or self.rows, quorum, **options)
+        return [(s["start"], s["end"], s["people"]) for s in slots if s["day"] == "Mon"]
+
+    def test_splits_when_group_changes_but_count_does_not(self):
+        self.assertEqual(self.monday(2), [
+            ("09:00", "11:00", ["Lee", "Sam"]),
+            ("11:00", "13:00", ["Alex", "Lee"]),
+            ("13:00", "15:00", ["Alex", "Sam"]),
+            ("15:00", "18:00", ["Alex", "Lee", "Sam"]),
+        ])
+
+    def test_full_quorum_matches_shared_windows(self):
+        for rows in (self.rows, app.load("example.csv")):
+            people = sorted({row["person"] for row in rows})
+            slots = app.find_quorum(rows, len(people))
+            self.assertTrue(all(slot.pop("people") == people for slot in slots))
+            self.assertEqual(slots, app.analyze(rows))
+
+    def test_back_to_back_and_overlapping_meetings_do_not_split(self):
+        rows = self.rows + [
+            dict(person="Alex", day="Mon", start="10:00", end="10:30"),
+            dict(person="Alex", day="Tue", start="09:00", end="10:00"),
+            dict(person="Alex", day="Tue", start="10:00", end="11:00"),
+        ]
+        self.assertEqual(self.monday(2, rows)[0], ("09:00", "11:00", ["Lee", "Sam"]))
+        tuesday = [s for s in app.find_quorum(rows, 2) if s["day"] == "Tue"]
+        self.assertEqual([(s["start"], s["end"]) for s in tuesday],
+                         [("09:00", "11:00"), ("11:00", "18:00")])
+
+    def test_minimum_applies_to_each_window(self):
+        self.assertEqual(self.monday(2, minimum=121),
+                         [("15:00", "18:00", ["Alex", "Lee", "Sam"])])
+
+    def test_person_busy_outside_hours_still_counts(self):
+        rows = self.rows + [dict(person="Kim", day="Mon", start="07:00", end="08:00")]
+        self.assertEqual(self.monday(4, rows),
+                         [("15:00", "18:00", ["Alex", "Kim", "Lee", "Sam"])])
+
+    def test_invalid_quorum(self):
+        for quorum in (0, -1, 4):
+            with self.subTest(quorum=quorum), self.assertRaises(ValueError):
+                app.find_quorum(self.rows, quorum)
+
+    def run_app(self, *flags):
+        return subprocess.run([sys.executable, "gapscout.py", "example.csv", *flags],
+                              capture_output=True, encoding="utf-8",
+                              env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+
+    def test_cli(self):
+        result = self.run_app("--quorum", "1", "--days", "Wed")
+        self.assertEqual(result.stdout, "Wed  09:00 – 18:00  (540 min)  Sam\n")
+        result = self.run_app("--quorum", "1", "--json")
+        self.assertEqual(json.loads(result.stdout),
+                         app.find_quorum(app.load("example.csv"), 1))
+
+    def test_empty_result_reports_largest_quorum_gap(self):
+        result = self.run_app("--quorum", "1", "--days", "Wed", "--minimum", "541")
+        self.assertIn("Largest available gap: 540 min", result.stdout)
+
+    def test_conflicts(self):
+        for flag in ("--roster", "--summary"):
+            with self.subTest(flag=flag):
+                result = self.run_app("--quorum", "1", flag)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("--quorum cannot be combined", result.stderr)
