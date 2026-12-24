@@ -40,6 +40,17 @@ python gapscout.py example.csv --days Mon --minimum 91
 This reports a largest available gap of 90 minutes and suggests
 `--minimum 90`.
 
+Use `--grid N` to round each window's start up to a multiple of N minutes from
+midnight. With `--grid 15`, a window that opens at 10:07 starts at 10:15. Starts
+already on the grid stay put and ends never move. The minimum applies to the
+time left after rounding. N must be a positive integer.
+
+```sh
+python gapscout.py example.csv --minimum 60 --grid 45
+```
+
+Monday's window moves from 11:00 to 11:15 and lasts 75 minutes.
+
 Use `--days` with a comma-separated list of day names (Mon through Sun).
 By default, text and JSON results follow calendar order, with repeated days counted once.
 Unknown names and empty entries are errors. In the example above, Wednesday
