@@ -46,6 +46,25 @@ def analyze(rows, start="09:00", end="18:00", minimum=60, overnight=False):
     return slots
 
 
+def find_pairs(slots):
+    """Return the longest clock interval shared by each pair of days."""
+    pairs = []
+    for i, first in enumerate(DAYS):
+        for second in DAYS[i + 1:]:
+            shared = [
+                (max(minutes(a["start"]), minutes(b["start"])),
+                 min(minutes(a["end"]), minutes(b["end"])))
+                for a in slots if a["day"] == first
+                for b in slots if b["day"] == second
+            ]
+            # The earliest interval wins a tie.
+            start, end = max(shared, key=lambda s: (s[1] - s[0], -s[0]), default=(0, 0))
+            if end > start:
+                pairs.append(dict(days=[first, second], start=clock(start), end=clock(end),
+                                  minutes=end - start))
+    return pairs
+
+
 def parse_days(value):
     selected = set()
     for token in value.split(","):
@@ -81,7 +100,7 @@ def render(slots, am_pm=False, largest_gap=None):
         return message
     endpoint = clock12 if am_pm else str
     return "\n".join(
-        f"{s['day']}  {endpoint(s['start'])} – {endpoint(s['end'])}  ({s['minutes']} min)"
+        f"{s['day'] if 'day' in s else ' + '.join(s['days'])}  {endpoint(s['start'])} – {endpoint(s['end'])}  ({s['minutes']} min)"
         for s in slots
     ) or "No shared windows."
 
@@ -152,6 +171,8 @@ def main():
                         help="show up to N longest shared windows")
     parser.add_argument("--summary", action="store_true", help="show qualifying minutes by day")
     parser.add_argument("--am-pm", action="store_true", help="display times using a 12-hour clock")
+    parser.add_argument("--pairs", action="store_true",
+                        help="show pairs of days that share a free time of at least --minimum")
     options(parser)
     args = vars(parser.parse_args())
     path = args.pop("file")
@@ -161,12 +182,15 @@ def main():
     roster = args.pop("roster")
     days = args.pop("days")
     longest = args.pop("longest")
+    pairs = args.pop("pairs")
     if longest is not None and longest < 1:
         parser.error("--longest must be positive")
     if roster and longest is not None:
         parser.error("--longest cannot be combined with --roster")
     if summary and (roster or longest is not None):
         parser.error("--summary cannot be combined with --roster or --longest")
+    if pairs and (roster or summary):
+        parser.error("--pairs cannot be combined with --roster or --summary")
     try:
         rows = load(path)
         report = analyze(rows, **args)
@@ -184,16 +208,18 @@ def main():
             totals = {day: total for day, total in totals.items() if day in days}
         print(json.dumps(totals, indent=2) if as_json else render_summary(totals))
         return
+    if pairs:
+        report = [pair for pair in find_pairs(report) if pair["minutes"] >= args["minimum"]]
     if longest is not None:
         report = sorted(report, key=lambda slot: slot["minutes"], reverse=True)[:longest]
     largest_gap = None
     if not as_json and not report:
         # Reuse the clipped interval calculation without the requested minimum.
         gaps = analyze(rows, **{**args, "minimum": 1})
-        largest_gap = max(
-            (slot["minutes"] for slot in gaps if days is None or slot["day"] in days),
-            default=0,
-        )
+        gaps = [slot for slot in gaps if days is None or slot["day"] in days]
+        if pairs:
+            gaps = find_pairs(gaps)
+        largest_gap = max((slot["minutes"] for slot in gaps), default=0)
     print(json.dumps(report, indent=2) if as_json else
           render(report, am_pm=am_pm, largest_gap=largest_gap))
 

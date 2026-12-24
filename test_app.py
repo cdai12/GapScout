@@ -1,5 +1,7 @@
 import io
+import itertools
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -453,3 +455,69 @@ class StdinTests(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             app.load("-")
                     self.assertFalse(stream.closed)
+
+
+class PairsTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "schedule.csv"
+        # Free Mon 10:00 to 12:00 and Thu 11:00 to 13:00, and booked on all other days.
+        meetings = ["Mon,09:00,10:00", "Mon,12:00,18:00", "Thu,09:00,11:00", "Thu,13:00,18:00"]
+        meetings += [f"{day},09:00,18:00" for day in ("Tue", "Wed", "Fri", "Sat", "Sun")]
+        self.path.write_text(
+            "person,day,start,end\n" + "".join(f"Alex,{m}\n" for m in meetings),
+            encoding="utf-8")
+
+    def run_app(self, *flags):
+        return subprocess.run([sys.executable, "gapscout.py", str(self.path), "--pairs", *flags],
+                              capture_output=True, encoding="utf-8",
+                              env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+
+    def test_sixty_minutes_fit(self):
+        result = self.run_app("--minimum", "60", "--json")
+        self.assertEqual(json.loads(result.stdout), [
+            dict(days=["Mon", "Thu"], start="11:00", end="12:00", minutes=60)
+        ])
+        self.assertEqual(self.run_app().stdout, "Mon + Thu  11:00 – 12:00  (60 min)\n")
+
+    def test_sixty_one_minutes_do_not_fit(self):
+        self.assertEqual(json.loads(self.run_app("--minimum", "61", "--json").stdout), [])
+        self.assertEqual(
+            self.run_app("--minimum", "61").stdout.strip(),
+            "No shared windows. Largest available gap: 60 min. Try --minimum 60.")
+
+    def slot(self, day, start, end):
+        return dict(day=day, start=start, end=end)
+
+    def test_each_pair_once(self):
+        slots = [self.slot(day, "09:00", "18:00") for day in reversed(app.DAYS)]
+        pairs = [tuple(pair["days"]) for pair in app.find_pairs(slots)]
+        self.assertEqual(pairs, list(itertools.combinations(app.DAYS, 2)))
+
+    def test_longest_shared_interval_then_earliest(self):
+        slots = [self.slot("Mon", "09:00", "18:00"), self.slot("Tue", "09:00", "10:00"),
+                 self.slot("Tue", "11:00", "13:00"), self.slot("Tue", "14:00", "16:00")]
+        self.assertEqual(app.find_pairs(slots), [
+            dict(days=["Mon", "Tue"], start="11:00", end="13:00", minutes=120)
+        ])
+
+    def test_touching_windows_and_same_day_do_not_pair(self):
+        slots = [self.slot("Mon", "09:00", "10:00"), self.slot("Mon", "09:00", "11:00"),
+                 self.slot("Tue", "11:00", "12:00")]
+        self.assertEqual(app.find_pairs(slots), [])
+
+    def test_day_filter_and_longest(self):
+        self.assertEqual(json.loads(self.run_app("--days", "Mon", "--json").stdout), [])
+        command = [sys.executable, "gapscout.py", "example.csv", "--pairs", "--json"]
+        raw = subprocess.check_output(command + ["--days", "Mon,Tue,Thu", "--longest", "1"])
+        self.assertEqual(json.loads(raw), [
+            dict(days=["Tue", "Thu"], start="14:00", end="18:00", minutes=240)
+        ])
+
+    def test_conflicts(self):
+        for flag in ("--roster", "--summary"):
+            with self.subTest(flag=flag):
+                result = self.run_app(flag)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("--pairs cannot be combined", result.stderr)
