@@ -1,6 +1,7 @@
 """Find shared study windows across a weekly timetable."""
 import argparse
 import re
+from datetime import date, datetime, timedelta, timezone
 
 DAYS = "Mon Tue Wed Thu Fri Sat Sun".split()
 FIELDS = "person day start end"
@@ -49,6 +50,34 @@ def parse_days(value):
             raise argparse.ArgumentTypeError(f"invalid day {day!r}, choose from {', '.join(DAYS)}")
         selected.add(day)
     return selected
+
+
+def parse_monday(value):
+    try:
+        monday = date.fromisoformat(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid date {value!r}, use YYYY-MM-DD") from None
+    if monday.weekday():
+        raise argparse.ArgumentTypeError(f"{value} is not a Monday")
+    return monday
+
+
+def render_ics(slots, monday, stamp):
+    """Write windows as calendar events in floating local time."""
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//GapScout//EN"]
+    midnight = datetime(monday.year, monday.month, monday.day)
+    for slot in slots:
+        day = midnight + timedelta(days=DAYS.index(slot["day"]))
+        # Adding minutes moves 24:00 to the next date.
+        start, end = (
+            (day + timedelta(minutes=minutes(slot[key]))).isoformat()
+            .replace("-", "").replace(":", "")
+            for key in ("start", "end")
+        )
+        lines += ["BEGIN:VEVENT", f"UID:{start}-{end}@gapscout", f"DTSTAMP:{stamp}",
+                  f"DTSTART:{start}", f"DTEND:{end}", "SUMMARY:Shared free time",
+                  "END:VEVENT"]
+    return "\r\n".join(lines + ["END:VCALENDAR", ""])
 
 
 def options(parser):
@@ -133,6 +162,7 @@ def load(path):
 def main():
     import csv
     import json
+    import sys
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file", help="CSV filename, or - to read standard input")
@@ -140,6 +170,8 @@ def main():
     output.add_argument("--json", action="store_true")
     output.add_argument("--roster", action="store_true",
                         help="list people and counts of distinct busy days")
+    output.add_argument("--ics", type=parse_monday, metavar="MONDAY",
+                        help="write calendar events for the week starting on this date")
     parser.add_argument("--days", type=parse_days, help="show only selected days, e.g. Mon,Wed")
     parser.add_argument("--longest", type=int, metavar="N",
                         help="show up to N longest shared windows")
@@ -152,6 +184,7 @@ def main():
     am_pm = args.pop("am_pm")
     summary = args.pop("summary")
     roster = args.pop("roster")
+    monday = args.pop("ics")
     days = args.pop("days")
     longest = args.pop("longest")
     if longest is not None and longest < 1:
@@ -160,6 +193,8 @@ def main():
         parser.error("--longest cannot be combined with --roster")
     if summary and (roster or longest is not None):
         parser.error("--summary cannot be combined with --roster or --longest")
+    if summary and monday is not None:
+        parser.error("--summary cannot be combined with --ics")
     try:
         rows = load(path)
         report = analyze(rows, **args)
@@ -179,6 +214,17 @@ def main():
         return
     if longest is not None:
         report = sorted(report, key=lambda slot: slot["minutes"], reverse=True)[:longest]
+    if monday is not None:
+        if not report:
+            parser.error("no shared windows to export")
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        try:
+            calendar = render_ics(report, monday, stamp)
+        except OverflowError as error:
+            parser.error(str(error))
+        # Calendar files need CRLF line endings on every system.
+        sys.stdout.buffer.write(calendar.encode("utf-8"))
+        return
     largest_gap = None
     if not as_json and not report:
         # Reuse the clipped interval calculation without the requested minimum.

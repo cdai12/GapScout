@@ -56,6 +56,22 @@ python gapscout.py example.csv --minimum 60 --longest 2
 
 This shows Thursday and Friday's 540-minute windows.
 
+Use `--ics` with a Monday date to save windows as calendar events for that week:
+
+```sh
+python gapscout.py example.csv --days Thu,Fri --ics 2026-12-28 > windows.ics
+```
+
+This makes one event on December 31 and one on January 1. Import the file into
+your calendar app. Times have no time zone, so they show as local time. A window
+that ends at 24:00 ends at midnight on the next date. Events are not repeated
+every week.
+
+`--days`, `--longest` and `--minimum` choose which windows are saved. `--ics`
+cannot be combined with `--json`, `--roster` or `--summary`. On Windows, run
+this in Command Prompt, since older versions of PowerShell change the file's
+encoding.
+
 Use `--summary` to show total qualifying free minutes per day, including
 zero-minute days. Only windows meeting `--minimum` count. With `--days`,
 the summary lists only selected days, still in calendar order. Add `--json`

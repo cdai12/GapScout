@@ -3,6 +3,7 @@ import json
 import subprocess
 import sys
 import tempfile
+from datetime import date
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -395,3 +396,65 @@ class StdinTests(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             app.load("-")
                     self.assertFalse(stream.closed)
+
+
+class IcsTests(unittest.TestCase):
+    def events(self, text):
+        self.assertTrue(text.startswith("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"))
+        self.assertTrue(text.endswith("END:VEVENT\r\nEND:VCALENDAR\r\n"))
+        self.assertEqual(text.count("\n"), text.count("\r\n"))
+        lines = text.split("\r\n")
+        starts = [x.removeprefix("DTSTART:") for x in lines if x.startswith("DTSTART:")]
+        ends = [x.removeprefix("DTEND:") for x in lines if x.startswith("DTEND:")]
+        return list(zip(starts, ends))
+
+    def render(self, monday, *slots):
+        slots = [dict(day=day, start=start, end=end) for day, start, end in slots]
+        return app.render_ics(slots, date.fromisoformat(monday), "20260101T000000Z")
+
+    def run_app(self, *flags):
+        return subprocess.run([sys.executable, "gapscout.py", "example.csv", *flags],
+                              capture_output=True)
+
+    def test_sunday_and_midnight(self):
+        text = self.render("2026-01-05", ("Mon", "09:00", "10:30"), ("Sun", "20:00", "24:00"))
+        self.assertEqual(self.events(text), [
+            ("20260105T090000", "20260105T103000"),
+            ("20260111T200000", "20260112T000000"),
+        ])
+
+    def test_month_and_year_rollover(self):
+        text = self.render("2026-12-28", ("Thu", "22:00", "24:00"), ("Fri", "00:00", "01:00"))
+        self.assertEqual(self.events(text), [
+            ("20261231T220000", "20270101T000000"),
+            ("20270101T000000", "20270101T010000"),
+        ])
+
+    def test_leap_day(self):
+        text = self.render("2028-02-28", ("Tue", "09:00", "24:00"))
+        self.assertEqual(self.events(text), [("20280229T090000", "20280301T000000")])
+
+    def test_events_are_unique(self):
+        text = self.render("2026-01-05", ("Mon", "09:00", "10:00"), ("Mon", "11:00", "12:00"))
+        uids = [x for x in text.split("\r\n") if x.startswith("UID:")]
+        self.assertEqual(len(set(uids)), 2)
+
+    def test_cli_exports_selected_windows(self):
+        result = self.run_app("--ics", "2026-12-28", "--days", "Mon,Fri", "--longest", "1")
+        self.assertEqual(self.events(result.stdout.decode("utf-8")),
+                         [("20270101T090000", "20270101T180000")])
+
+    def test_bad_input(self):
+        for flags, message in (
+            (["--ics", "2026-12-29"], b"is not a Monday"),
+            (["--ics", "28 Dec"], b"invalid date"),
+            (["--ics", "2026-12-28", "--days", "Wed"], b"no shared windows"),
+            (["--ics", "2026-12-28", "--summary"], b"cannot be combined"),
+            (["--ics", "2026-12-28", "--json"], b"not allowed with"),
+            (["--ics", "2026-12-28", "--roster"], b"not allowed with"),
+        ):
+            with self.subTest(flags=flags):
+                result = self.run_app(*flags)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(result.stdout, b"")
