@@ -135,6 +135,39 @@ The meeting blocks Sunday from 23:00 and Monday until 01:00. Sunday night always
 runs into Monday of the same weekly timetable. Without the flag, an end time
 before the start is an error. Equal start and end times are always an error.
 
+## Combine schedules and plan meetings
+
+Pass several CSV files together to pool their meetings. Each file needs its
+own header. Use `-` once to include standard input.
+
+```sh
+python gapscout.py alex.csv sam.csv --buffer 10 --grid 15 --session 30
+python gapscout.py example.csv --suggest Mon 11:30 45
+python gapscout.py example.csv --quorum 1 --days Tue --json
+```
+
+- `--buffer N` adds N minutes before and after each meeting within the day.
+- `--hours hours.json` replaces the default hours for listed days. For example,
+  `{"Sat":["10:00","14:00"],"Sun":null}` keeps Sunday closed.
+- `--grid N` rounds each start up to a multiple of N minutes from midnight.
+- `--session N` replaces the minimum duration with fixed, nonoverlapping N-minute sessions.
+- `--suggest DAY HH:MM MINUTES` ranks the nearest fitting start in each gap.
+  Use it without day filters, sessions or grid alignment.
+- `--quorum N` shows windows with at least N available people and lists them.
+  A change in the available group starts a new window.
+
+## Export windows
+
+```sh
+python gapscout.py example.csv --csv > windows.csv
+python gapscout.py example.csv --ics 2026-12-28 > windows.ics
+```
+
+CSV includes a header even for an empty result. Calendar export requires a
+Monday date and at least one window. Events use local time. Both exports
+support day filtering and duration ranking. Use text or JSON for pairs,
+summaries, suggestions and quorum reports.
+
 ## Contribute
 
 Browse [20 improvement ideas](ISSUES.md) and the [contribution guide](CONTRIBUTING.md). Run `python -m unittest -v` before submitting changes.

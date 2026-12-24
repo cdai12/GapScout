@@ -1,3 +1,5 @@
+import csv
+from datetime import date
 import io
 import itertools
 import json
@@ -521,3 +523,580 @@ class PairsTests(unittest.TestCase):
                 result = self.run_app(flag)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn("--pairs cannot be combined", result.stderr)
+class BufferTests(unittest.TestCase):
+    def rows(self, *times):
+        return [dict(person="Alex", day="Mon", start=a, end=b) for a, b in times]
+
+    def monday(self, rows, **settings):
+        return [s for s in app.analyze(rows, **settings) if s["day"] == "Mon"]
+
+    def run_cli(self, rows, *flags):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "schedule.csv"
+            lines = [",".join(row.values()) for row in rows]
+            path.write_text("\n".join(["person,day,start,end", *lines]), encoding="utf-8")
+            return subprocess.run([sys.executable, "gapscout.py", str(path), *flags],
+                                  capture_output=True, text=True)
+
+    def test_sample_gap_shrinks(self):
+        self.assertEqual(self.monday(app.load("example.csv"), buffer=10), [
+            dict(day="Mon", start="11:10", end="12:20", minutes=70)
+        ])
+
+    def test_zero_is_unchanged(self):
+        rows = app.load("example.csv")
+        self.assertEqual(app.analyze(rows, buffer=0), app.analyze(rows))
+
+    def test_meetings_outside_bounds(self):
+        rows = self.rows(("08:00", "08:55"), ("18:05", "19:00"))
+        self.assertEqual(self.monday(rows, buffer=10), [
+            dict(day="Mon", start="09:05", end="17:55", minutes=530)
+        ])
+        self.assertEqual(self.monday(rows, buffer=5), [
+            dict(day="Mon", start="09:00", end="18:00", minutes=540)
+        ])
+
+    def test_clips_to_full_day(self):
+        rows = self.rows(("00:05", "01:00"), ("23:00", "23:55"))
+        self.assertEqual(self.monday(rows, start="00:00", end="24:00", buffer=10), [
+            dict(day="Mon", start="01:10", end="22:50", minutes=1300)
+        ])
+
+    def test_buffers_merge(self):
+        rows = self.rows(("09:00", "10:00"), ("10:15", "18:00"))
+        self.assertEqual(self.monday(rows, minimum=1)[0]["minutes"], 15)
+        self.assertEqual(self.monday(rows, minimum=1, buffer=10), [])
+
+    def test_cli_json(self):
+        result = self.run_cli(self.rows(("08:00", "08:55")), "--buffer", "10", "--days", "Mon", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [
+            dict(day="Mon", start="09:05", end="18:00", minutes=535)
+        ])
+
+    def test_cli_rejects_bad_values(self):
+        for value in ("-1", "1.5", "ten"):
+            with self.subTest(value=value):
+                result = self.run_cli(self.rows(("09:00", "10:00")), "--buffer", value)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("buffer", result.stderr.splitlines()[-1])
+
+
+class SuggestTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "schedule.csv"
+        # Monday is free from 09:00 to 11:00 and from 12:00 to 14:00.
+        self.path.write_text(
+            "person,day,start,end\nAlex,Mon,11:00,12:00\nSam,Mon,14:00,18:00\n"
+            "Alex,Tue,09:00,18:00\n", encoding="utf-8")
+
+    def run_app(self, *args):
+        return subprocess.run([sys.executable, "gapscout.py", str(self.path), *args],
+                              capture_output=True, text=True, encoding="utf-8")
+
+    def starts(self, *args):
+        report = json.loads(self.run_app("--json", "--suggest", *args).stdout)
+        return [(s["start"], s["distance"]) for s in report]
+
+    def test_clamps_and_breaks_ties_early(self):
+        self.assertEqual(self.starts("Mon", "11:00", "60"), [("10:00", 60), ("12:00", 60)])
+
+    def test_nearest_first(self):
+        self.assertEqual(self.starts("Mon", "12:30", "60"), [("12:30", 0), ("10:00", 150)])
+
+    def test_length_replaces_minimum(self):
+        self.assertEqual(self.starts("Mon", "11:00", "120"), [("12:00", 60), ("09:00", 120)])
+        self.assertEqual(self.starts("Mon", "11:00", "121"), [])
+        self.assertEqual(self.starts("Mon", "10:45", "15"), [("10:45", 0), ("12:00", 75)])
+
+    def test_no_fit(self):
+        self.assertEqual(self.starts("Tue", "11:00", "30"), [])
+        self.assertIn("No start fits that day.",
+                      self.run_app("--suggest", "Tue", "11:00", "30").stdout)
+
+    def test_invalid_requests(self):
+        for request in (("Foo", "11:00", "60"), ("Mon", "25:00", "60"),
+                        ("Mon", "11:00", "0"), ("Mon", "11:00", "soon")):
+            with self.subTest(request=request):
+                result = self.run_app("--suggest", *request)
+                self.assertEqual(result.returncode, 2)
+                self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(self.run_app("--days", "Mon", "--suggest", "Mon", "11:00", "60").returncode, 2)
+
+
+class HoursTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.hours = Path(directory.name) / "hours.json"
+        self.schedule = Path(directory.name) / "schedule.csv"
+        self.schedule.write_text(
+            "person,day,start,end\nAlex,Sat,09:00,11:00\nAlex,Sun,10:00,11:00\n",
+            encoding="utf-8")
+
+    def run_app(self, hours, *args):
+        self.hours.write_text(hours, encoding="utf-8")
+        return subprocess.run(
+            [sys.executable, "gapscout.py", str(self.schedule), "--hours", str(self.hours), *args],
+            capture_output=True, text=True, encoding="utf-8")
+
+    def test_short_saturday_and_closed_sunday(self):
+        slots = json.loads(self.run_app('{"Sat": ["10:00", "13:00"], "Sun": null}', "--json").stdout)
+        by_day = {s["day"]: (s["start"], s["end"]) for s in slots}
+        self.assertEqual(by_day["Sat"], ("11:00", "13:00"))
+        self.assertNotIn("Sun", by_day)
+        self.assertEqual(by_day["Mon"], ("09:00", "18:00"))
+
+    def test_other_days_use_global_bounds(self):
+        result = self.run_app('{"Sun": null}', "--json", "--start", "08:00", "--end", "12:00")
+        self.assertEqual(json.loads(result.stdout)[0],
+                         dict(day="Mon", start="08:00", end="12:00", minutes=240))
+
+    def test_hours_can_be_longer_than_global_bounds(self):
+        slots = json.loads(self.run_app('{"Mon": ["00:00", "24:00"]}', "--json").stdout)
+        self.assertEqual((slots[0]["start"], slots[0]["end"]), ("00:00", "24:00"))
+
+    def test_invalid_hours(self):
+        for text in ('{"Foo": null}', '{"Sat": ["13:00", "10:00"]}', '{"Sat": ["10:00"]}',
+                     '{"Sat": [10, 13]}', '{"Sat": "10:00"}', '{"Sat": ["9:00", "10:00"]}',
+                     "[]", "{"):
+            with self.subTest(text=text):
+                result = self.run_app(text)
+                self.assertEqual(result.returncode, 2)
+                self.assertNotIn("Traceback", result.stderr)
+
+
+class CsvTests(unittest.TestCase):
+    HEADER = ["day", "start", "end", "minutes"]
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "schedule.csv"
+        self.path.write_text("person,day,start,end\nAlex,Mon,10:00,17:00\n", encoding="utf-8")
+
+    def run_cli(self, *flags):
+        return subprocess.run([sys.executable, "gapscout.py", str(self.path), *flags],
+                              capture_output=True, text=True)
+
+    def read(self, *flags):
+        result = self.run_cli("--csv", *flags)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return list(csv.reader(io.StringIO(result.stdout), strict=True))
+
+    def test_round_trip(self):
+        rows = self.read()
+        slots = app.analyze(app.load(self.path))
+        self.assertEqual(rows[0], self.HEADER)
+        self.assertEqual([dict(day=d, start=a, end=b, minutes=int(m)) for d, a, b, m in rows[1:]], slots)
+
+    def test_days_filter(self):
+        self.assertEqual(self.read("--days", "Mon"), [
+            self.HEADER, ["Mon", "09:00", "10:00", "60"], ["Mon", "17:00", "18:00", "60"]
+        ])
+
+    def test_empty_result_keeps_header(self):
+        result = self.run_cli("--csv", "--minimum", "600")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "day,start,end,minutes\n")
+
+    def test_rejects_json(self):
+        for flags in (("--csv", "--json"), ("--json", "--csv")):
+            with self.subTest(flags=flags):
+                result = self.run_cli(*flags)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("not allowed with argument", result.stderr)
+
+
+class PipedInputTests(unittest.TestCase):
+    command = [sys.executable, "gapscout.py"]
+
+    def test_stdin_matches_file_input(self):
+        data = b"\xef\xbb\xbf" + Path("example.csv").read_bytes()
+        expected = subprocess.check_output(self.command + ["example.csv", "--json"])
+        actual = subprocess.check_output(self.command + ["-", "--json"], input=data)
+        self.assertEqual(actual, expected)
+
+    def test_invalid_stdin_exits_two(self):
+        for data in (b"wrong,header\n", b"\xff"):
+            with self.subTest(data=data):
+                result = subprocess.run(self.command + ["-"], input=data, capture_output=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(b"expected header" if data.startswith(b"wrong") else b"decode", result.stderr)
+
+
+class WalkingBufferTests(unittest.TestCase):
+    def rows(self, *times):
+        return [dict(person="Alex", day="Mon", start=a, end=b) for a, b in times]
+
+    def monday(self, *times, **kwargs):
+        return [(s["start"], s["end"], s["minutes"])
+                for s in app.analyze(self.rows(*times), **kwargs) if s["day"] == "Mon"]
+
+    def run_cli(self, *args, times=(("10:00", "11:00"),)):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "schedule.csv"
+            lines = ["person,day,start,end"] + [f"Alex,Mon,{a},{b}" for a, b in times]
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            return subprocess.run([sys.executable, "gapscout.py", str(path), *args],
+                                  capture_output=True, text=True)
+
+    def test_sample_gap(self):
+        result = app.analyze(app.load("example.csv"), buffer=10)
+        self.assertEqual(result[0], dict(day="Mon", start="11:10", end="12:20", minutes=70))
+
+    def test_zero_is_unchanged(self):
+        rows = app.load("example.csv")
+        self.assertEqual(app.analyze(rows, buffer=0), app.analyze(rows))
+
+    def test_meetings_outside_hours(self):
+        times = ("08:00", "08:55"), ("18:05", "19:00")
+        self.assertEqual(self.monday(*times), [("09:00", "18:00", 540)])
+        self.assertEqual(self.monday(*times, buffer=10), [("09:05", "17:55", 530)])
+        self.assertEqual(self.monday(*times, buffer=5), [("09:00", "18:00", 540)])
+
+    def test_expanded_intervals_merge(self):
+        times = ("09:00", "10:00"), ("10:15", "11:00")
+        self.assertEqual(self.monday(*times, minimum=1, buffer=10), [("11:10", "18:00", 410)])
+
+    def test_clip_to_whole_day(self):
+        times = ("00:05", "01:00"), ("23:00", "23:55")
+        self.assertEqual(self.monday(*times, start="00:00", end="24:00", minimum=1, buffer=10),
+                         [("01:10", "22:50", 1300)])
+
+    def test_cli(self):
+        result = self.run_cli("--buffer", "10", "--days", "Mon", "--json",
+                              times=(("08:00", "08:55"), ("12:00", "18:00")))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [
+            dict(day="Mon", start="09:05", end="11:50", minutes=165)
+        ])
+
+    def test_cli_rejects_bad_values(self):
+        for value in ("-1", "1.5", "ten"):
+            with self.subTest(value=value):
+                result = self.run_cli("--buffer", value)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("buffer", result.stderr)
+
+
+class GridTests(unittest.TestCase):
+    def monday(self, *times, **kwargs):
+        rows = [dict(person="Alex", day="Mon", start=a, end=b) for a, b in times]
+        return [(s["start"], s["end"], s["minutes"])
+                for s in app.analyze(rows, **kwargs) if s["day"] == "Mon"]
+
+    def run_cli(self, *args):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "schedule.csv"
+            path.write_text("person,day,start,end\nAlex,Mon,09:00,10:07\nAlex,Mon,11:15,18:00\n",
+                            encoding="utf-8")
+            return subprocess.run([sys.executable, "gapscout.py", str(path), "--days", "Mon", *args],
+                                  capture_output=True, text=True)
+
+    def test_start_rounds_up_cli(self):
+        result = self.run_cli("--grid", "15", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [
+            dict(day="Mon", start="10:15", end="11:15", minutes=60)
+        ])
+
+    def test_one_minute_too_little_after_rounding(self):
+        times = ("09:00", "10:07"), ("11:14", "18:00")
+        self.assertEqual(self.monday(*times), [("10:07", "11:14", 67)])
+        self.assertEqual(self.monday(*times, grid=15), [])
+        self.assertEqual(self.monday(*times, grid=15, minimum=59), [("10:15", "11:14", 59)])
+
+    def test_exact_multiple_and_end_stay_fixed(self):
+        times = ("09:00", "10:15"), ("12:08", "18:00")
+        self.assertEqual(self.monday(*times, grid=15), [("10:15", "12:08", 113)])
+
+    def test_anchored_to_midnight(self):
+        self.assertEqual(self.monday(("17:00", "18:00"), start="09:10", grid=60),
+                         [("10:00", "17:00", 420)])
+
+    def test_no_grid_point_inside_gap(self):
+        times = ("09:00", "10:01"), ("10:14", "18:00")
+        self.assertEqual(self.monday(*times, grid=15, minimum=1), [])
+
+    def test_default_is_unchanged(self):
+        rows = app.load("example.csv")
+        self.assertEqual(app.analyze(rows, grid=1), app.analyze(rows))
+
+    def test_empty_result_suggests_aligned_gap_cli(self):
+        result = self.run_cli("--grid", "15", "--minimum", "61")
+        self.assertEqual(result.stdout.strip(),
+                         "No shared windows. Largest available gap: 60 min. Try --minimum 60.")
+
+    def test_invalid_grid_cli(self):
+        for value in ("0", "-15", "1.5"):
+            with self.subTest(value=value):
+                result = self.run_cli("--grid", value)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("grid", result.stderr.splitlines()[-1])
+
+
+class MultipleFilesTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+
+    def write(self, name, *meetings):
+        path = self.directory / name
+        path.write_text("\n".join(("person,day,start,end",) + meetings) + "\n",
+                        encoding="utf-8")
+        return str(path)
+
+    def split_example(self):
+        lines = Path("example.csv").read_text(encoding="utf-8").splitlines()[1:]
+        return [self.write(f"{name}.csv", *(x for x in lines if x.startswith(name)))
+                for name in ("Alex", "Sam")]
+
+    def run_app(self, *args, **options):
+        return subprocess.run([sys.executable, "gapscout.py", *args],
+                              capture_output=True, text=True, **options)
+
+    def test_split_by_person_matches_example(self):
+        paths = self.split_example()
+        for flags in ([], ["--json"], ["--roster"], ["--summary"]):
+            with self.subTest(flags=flags):
+                expected = self.run_app("example.csv", *flags)
+                for order in (paths, paths[::-1]):
+                    result = self.run_app(*order, *flags)
+                    self.assertEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, expected.stdout)
+
+    def test_errors_name_the_bad_file(self):
+        good = self.write("good.csv", "Alex,Mon,09:00,10:00")
+        cases = {
+            "header.csv": ("name,day\nSam,Mon\n", "expected header"),
+            "short.csv": ("person,day,start,end\nSam,Mon,09:00\n", "missing or extra field"),
+            "empty.csv": ("person,day,start,end\n", "no data rows"),
+            "order.csv": ("person,day,start,end\nSam,Mon,10:00,09:00\n", "invalid meeting"),
+            "clock.csv": ("person,day,start,end\nSam,Mon,9:00,10:00\n", "invalid time"),
+            "quote.csv": ('person,day,start,end\n"Sam,Mon,09:00,10:00\n', "unexpected end"),
+        }
+        for name, (text, message) in cases.items():
+            with self.subTest(name=name):
+                (self.directory / name).write_text(text, encoding="utf-8")
+                result = self.run_app(good, str(self.directory / name))
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(name, result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("good.csv", result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_missing_file_is_named(self):
+        result = self.run_app("example.csv", str(self.directory / "missing.csv"))
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("missing.csv", result.stderr)
+
+    def test_standard_input_with_a_file(self):
+        alex, sam = self.split_example()
+        result = self.run_app(alex, "-", "--json", input=Path(sam).read_text(encoding="utf-8"))
+        self.assertEqual(json.loads(result.stdout), app.analyze(app.load("example.csv")))
+
+    def test_standard_input_twice(self):
+        result = self.run_app("-", "-", input="")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("only be read once", result.stderr)
+
+
+class SessionTests(unittest.TestCase):
+    def monday(self, start, end, **kwargs):
+        rows = [dict(person="Alex", day="Mon", start="09:00", end=start),
+                dict(person="Alex", day="Mon", start=end, end="18:00")]
+        return [(s["start"], s["end"], s["minutes"])
+                for s in app.analyze(rows, **kwargs) if s["day"] == "Mon"]
+
+    def run_cli(self, *args):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "schedule.csv"
+            path.write_text("person,day,start,end\nAlex,Mon,09:00,10:00\nAlex,Mon,12:10,18:00\n",
+                            encoding="utf-8")
+            return subprocess.run([sys.executable, "gapscout.py", str(path), "--days", "Mon", *args],
+                                  capture_output=True, text=True)
+
+    def test_130_minutes_gives_two_sessions_cli(self):
+        result = self.run_cli("--session", "60", "--json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), [
+            dict(day="Mon", start="10:00", end="11:00", minutes=60),
+            dict(day="Mon", start="11:00", end="12:00", minutes=60),
+        ])
+
+    def test_30_minute_exact_fit(self):
+        self.assertEqual(self.monday("10:00", "10:30", session=30), [("10:00", "10:30", 30)])
+        self.assertEqual(self.monday("10:00", "10:29", session=30), [])
+
+    def test_session_replaces_minimum(self):
+        self.assertEqual(self.monday("10:00", "10:50", session=20, minimum=120),
+                         [("10:00", "10:20", 20), ("10:20", "10:40", 20)])
+
+    def test_no_overlaps_or_lost_sessions(self):
+        rows = app.load("example.csv")
+        for length in (1, 25, 45, 60, 541):
+            with self.subTest(length=length):
+                sessions = app.analyze(rows, session=length)
+                self.assertTrue(all(s["minutes"] == length for s in sessions))
+                for one, two in zip(sessions, sessions[1:]):
+                    if one["day"] == two["day"]:
+                        self.assertLessEqual(app.minutes(one["end"]), app.minutes(two["start"]))
+                windows = app.analyze(rows, minimum=1)
+                self.assertEqual(len(sessions), sum(w["minutes"] // length for w in windows))
+
+    def test_empty_result_suggests_session_cli(self):
+        result = self.run_cli("--session", "131")
+        self.assertEqual(result.stdout.strip(),
+                         "No shared windows. Largest available gap: 130 min. Try --session 130.")
+
+    def test_invalid_session_cli(self):
+        for value in ("0", "-30", "1.5"):
+            with self.subTest(value=value):
+                result = self.run_cli("--session", value)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("session", result.stderr.splitlines()[-1])
+
+
+class QuorumTests(unittest.TestCase):
+    def setUp(self):
+        self.rows = [
+            dict(person="Alex", day="Mon", start="09:00", end="11:00"),
+            dict(person="Sam", day="Mon", start="11:00", end="13:00"),
+            dict(person="Lee", day="Mon", start="13:00", end="15:00"),
+        ]
+
+    def monday(self, quorum, rows=None, **options):
+        slots = app.find_quorum(rows or self.rows, quorum, **options)
+        return [(s["start"], s["end"], s["people"]) for s in slots if s["day"] == "Mon"]
+
+    def test_splits_when_group_changes_but_count_does_not(self):
+        self.assertEqual(self.monday(2), [
+            ("09:00", "11:00", ["Lee", "Sam"]),
+            ("11:00", "13:00", ["Alex", "Lee"]),
+            ("13:00", "15:00", ["Alex", "Sam"]),
+            ("15:00", "18:00", ["Alex", "Lee", "Sam"]),
+        ])
+
+    def test_full_quorum_matches_shared_windows(self):
+        for rows in (self.rows, app.load("example.csv")):
+            people = sorted({row["person"] for row in rows})
+            slots = app.find_quorum(rows, len(people))
+            self.assertTrue(all(slot.pop("people") == people for slot in slots))
+            self.assertEqual(slots, app.analyze(rows))
+
+    def test_back_to_back_and_overlapping_meetings_do_not_split(self):
+        rows = self.rows + [
+            dict(person="Alex", day="Mon", start="10:00", end="10:30"),
+            dict(person="Alex", day="Tue", start="09:00", end="10:00"),
+            dict(person="Alex", day="Tue", start="10:00", end="11:00"),
+        ]
+        self.assertEqual(self.monday(2, rows)[0], ("09:00", "11:00", ["Lee", "Sam"]))
+        tuesday = [s for s in app.find_quorum(rows, 2) if s["day"] == "Tue"]
+        self.assertEqual([(s["start"], s["end"]) for s in tuesday],
+                         [("09:00", "11:00"), ("11:00", "18:00")])
+
+    def test_minimum_applies_to_each_window(self):
+        self.assertEqual(self.monday(2, minimum=121),
+                         [("15:00", "18:00", ["Alex", "Lee", "Sam"])])
+
+    def test_person_busy_outside_hours_still_counts(self):
+        rows = self.rows + [dict(person="Kim", day="Mon", start="07:00", end="08:00")]
+        self.assertEqual(self.monday(4, rows),
+                         [("15:00", "18:00", ["Alex", "Kim", "Lee", "Sam"])])
+
+    def test_invalid_quorum(self):
+        for quorum in (0, -1, 4):
+            with self.subTest(quorum=quorum), self.assertRaises(ValueError):
+                app.find_quorum(self.rows, quorum)
+
+    def run_app(self, *flags):
+        return subprocess.run([sys.executable, "gapscout.py", "example.csv", *flags],
+                              capture_output=True, encoding="utf-8",
+                              env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+
+    def test_cli(self):
+        result = self.run_app("--quorum", "1", "--days", "Wed")
+        self.assertEqual(result.stdout, "Wed  09:00 – 18:00  (540 min)  Sam\n")
+        result = self.run_app("--quorum", "1", "--json")
+        self.assertEqual(json.loads(result.stdout),
+                         app.find_quorum(app.load("example.csv"), 1))
+
+    def test_empty_result_reports_largest_quorum_gap(self):
+        result = self.run_app("--quorum", "1", "--days", "Wed", "--minimum", "541")
+        self.assertIn("Largest available gap: 540 min", result.stdout)
+
+    def test_conflicts(self):
+        for flag in ("--roster", "--summary"):
+            with self.subTest(flag=flag):
+                result = self.run_app("--quorum", "1", flag)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("--quorum cannot be combined", result.stderr)
+
+
+class IcsTests(unittest.TestCase):
+    def events(self, text):
+        self.assertTrue(text.startswith("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"))
+        self.assertTrue(text.endswith("END:VEVENT\r\nEND:VCALENDAR\r\n"))
+        self.assertEqual(text.count("\n"), text.count("\r\n"))
+        lines = text.split("\r\n")
+        starts = [x.removeprefix("DTSTART:") for x in lines if x.startswith("DTSTART:")]
+        ends = [x.removeprefix("DTEND:") for x in lines if x.startswith("DTEND:")]
+        return list(zip(starts, ends))
+
+    def render(self, monday, *slots):
+        slots = [dict(day=day, start=start, end=end) for day, start, end in slots]
+        return app.render_ics(slots, date.fromisoformat(monday), "20260101T000000Z")
+
+    def run_app(self, *flags):
+        return subprocess.run([sys.executable, "gapscout.py", "example.csv", *flags],
+                              capture_output=True)
+
+    def test_sunday_and_midnight(self):
+        text = self.render("2026-01-05", ("Mon", "09:00", "10:30"), ("Sun", "20:00", "24:00"))
+        self.assertEqual(self.events(text), [
+            ("20260105T090000", "20260105T103000"),
+            ("20260111T200000", "20260112T000000"),
+        ])
+
+    def test_month_and_year_rollover(self):
+        text = self.render("2026-12-28", ("Thu", "22:00", "24:00"), ("Fri", "00:00", "01:00"))
+        self.assertEqual(self.events(text), [
+            ("20261231T220000", "20270101T000000"),
+            ("20270101T000000", "20270101T010000"),
+        ])
+
+    def test_leap_day(self):
+        text = self.render("2028-02-28", ("Tue", "09:00", "24:00"))
+        self.assertEqual(self.events(text), [("20280229T090000", "20280301T000000")])
+
+    def test_events_are_unique(self):
+        text = self.render("2026-01-05", ("Mon", "09:00", "10:00"), ("Mon", "11:00", "12:00"))
+        uids = [x for x in text.split("\r\n") if x.startswith("UID:")]
+        self.assertEqual(len(set(uids)), 2)
+
+    def test_cli_exports_selected_windows(self):
+        result = self.run_app("--ics", "2026-12-28", "--days", "Mon,Fri", "--longest", "1")
+        self.assertEqual(self.events(result.stdout.decode("utf-8")),
+                         [("20270101T090000", "20270101T180000")])
+
+    def test_bad_input(self):
+        for flags, message in (
+            (["--ics", "2026-12-29"], b"is not a Monday"),
+            (["--ics", "28 Dec"], b"invalid date"),
+            (["--ics", "2026-12-28", "--days", "Wed"], b"no shared windows"),
+            (["--ics", "2026-12-28", "--summary"], b"cannot be combined"),
+            (["--ics", "2026-12-28", "--json"], b"not allowed with"),
+            (["--ics", "2026-12-28", "--roster"], b"not allowed with"),
+        ):
+            with self.subTest(flags=flags):
+                result = self.run_app(*flags)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(result.stdout, b"")
+
+
