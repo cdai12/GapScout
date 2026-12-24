@@ -1,3 +1,5 @@
+import csv
+import io
 import json
 import subprocess
 import sys
@@ -61,3 +63,46 @@ class DaysTests(unittest.TestCase):
                 result = subprocess.run(self.command + [value], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn("argument --days:", result.stderr)
+
+
+class CsvTests(unittest.TestCase):
+    HEADER = ["day", "start", "end", "minutes"]
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "schedule.csv"
+        self.path.write_text("person,day,start,end\nAlex,Mon,10:00,17:00\n", encoding="utf-8")
+
+    def run_cli(self, *flags):
+        return subprocess.run([sys.executable, "gapscout.py", str(self.path), *flags],
+                              capture_output=True, text=True)
+
+    def read(self, *flags):
+        result = self.run_cli("--csv", *flags)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return list(csv.reader(io.StringIO(result.stdout), strict=True))
+
+    def test_round_trip(self):
+        rows = self.read()
+        slots = app.analyze(app.load(self.path))
+        self.assertEqual(rows[0], self.HEADER)
+        self.assertEqual([dict(day=d, start=a, end=b, minutes=int(m)) for d, a, b, m in rows[1:]], slots)
+
+    def test_days_filter(self):
+        self.assertEqual(self.read("--days", "Mon"), [
+            self.HEADER, ["Mon", "09:00", "10:00", "60"], ["Mon", "17:00", "18:00", "60"]
+        ])
+
+    def test_empty_result_keeps_header(self):
+        result = self.run_cli("--csv", "--minimum", "600")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "day,start,end,minutes\n")
+
+    def test_rejects_json(self):
+        for flags in (("--csv", "--json"), ("--json", "--csv")):
+            with self.subTest(flags=flags):
+                result = self.run_cli(*flags)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("not allowed with argument", result.stderr)
