@@ -9,6 +9,7 @@ Use Python 3.10 or newer from this folder. No dependencies, accounts or network 
 ```sh
 python gapscout.py example.csv --minimum 60
 python gapscout.py example.csv --days Wed,Mon
+python gapscout.py example.csv --buffer 10
 python gapscout.py example.csv --json
 python gapscout.py --help
 ```
@@ -19,6 +20,13 @@ Use `--days` with a comma-separated list of day names (Mon through Sun).
 Text and JSON results follow calendar order, with repeated days counted once.
 Unknown names and empty entries are errors. In the example above, Wednesday
 is fully booked, so `--days Wed,Mon` shows only Monday's window.
+
+Use `--buffer N` to block N minutes before and after every meeting, for example
+to leave time to walk between rooms. With `--buffer 10`, Monday's window becomes
+11:10 to 12:20 (70 minutes). Buffers apply before `--minimum` is checked, so
+short windows can drop out. A meeting just outside the day bounds can still
+block time inside them. Buffers stay within the meeting's own day. The default
+is 0 and negative values are errors.
 
 ## Bring your own data
 
