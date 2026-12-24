@@ -40,6 +40,17 @@ python gapscout.py example.csv --days Mon --minimum 91
 This reports a largest available gap of 90 minutes and suggests
 `--minimum 90`.
 
+Use `--session N` to split each window into back-to-back sessions of N minutes.
+Sessions start when the window opens and any time left over is dropped. N
+replaces `--minimum`, so it can be shorter than 60. N must be a positive integer.
+
+```sh
+python gapscout.py example.csv --days Mon --session 30
+```
+
+Monday gets four sessions. Three fill the window from 11:00 to 12:30, and one runs
+from 17:30 to 18:00.
+
 Use `--days` with a comma-separated list of day names (Mon through Sun).
 By default, text and JSON results follow calendar order, with repeated days counted once.
 Unknown names and empty entries are errors. In the example above, Wednesday
