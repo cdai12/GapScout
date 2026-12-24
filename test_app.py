@@ -395,3 +395,70 @@ class StdinTests(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             app.load("-")
                     self.assertFalse(stream.closed)
+
+
+class MultipleFilesTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.directory = Path(directory.name)
+
+    def write(self, name, *meetings):
+        path = self.directory / name
+        path.write_text("\n".join(("person,day,start,end",) + meetings) + "\n",
+                        encoding="utf-8")
+        return str(path)
+
+    def split_example(self):
+        lines = Path("example.csv").read_text(encoding="utf-8").splitlines()[1:]
+        return [self.write(f"{name}.csv", *(x for x in lines if x.startswith(name)))
+                for name in ("Alex", "Sam")]
+
+    def run_app(self, *args, **options):
+        return subprocess.run([sys.executable, "gapscout.py", *args],
+                              capture_output=True, text=True, **options)
+
+    def test_split_by_person_matches_example(self):
+        paths = self.split_example()
+        for flags in ([], ["--json"], ["--roster"], ["--summary"]):
+            with self.subTest(flags=flags):
+                expected = self.run_app("example.csv", *flags)
+                for order in (paths, paths[::-1]):
+                    result = self.run_app(*order, *flags)
+                    self.assertEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, expected.stdout)
+
+    def test_errors_name_the_bad_file(self):
+        good = self.write("good.csv", "Alex,Mon,09:00,10:00")
+        cases = {
+            "header.csv": ("name,day\nSam,Mon\n", "expected header"),
+            "short.csv": ("person,day,start,end\nSam,Mon,09:00\n", "missing or extra field"),
+            "empty.csv": ("person,day,start,end\n", "no data rows"),
+            "order.csv": ("person,day,start,end\nSam,Mon,10:00,09:00\n", "invalid meeting"),
+            "clock.csv": ("person,day,start,end\nSam,Mon,9:00,10:00\n", "invalid time"),
+            "quote.csv": ('person,day,start,end\n"Sam,Mon,09:00,10:00\n', "unexpected end"),
+        }
+        for name, (text, message) in cases.items():
+            with self.subTest(name=name):
+                (self.directory / name).write_text(text, encoding="utf-8")
+                result = self.run_app(good, str(self.directory / name))
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(name, result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("good.csv", result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_missing_file_is_named(self):
+        result = self.run_app("example.csv", str(self.directory / "missing.csv"))
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("missing.csv", result.stderr)
+
+    def test_standard_input_with_a_file(self):
+        alex, sam = self.split_example()
+        result = self.run_app(alex, "-", "--json", input=Path(sam).read_text(encoding="utf-8"))
+        self.assertEqual(json.loads(result.stdout), app.analyze(app.load("example.csv")))
+
+    def test_standard_input_twice(self):
+        result = self.run_app("-", "-", input="")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("only be read once", result.stderr)

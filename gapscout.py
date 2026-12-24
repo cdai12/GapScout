@@ -18,16 +18,20 @@ def clock(n):
     return f"{n // 60:02}:{n % 60:02}"
 
 
+def meeting(row):
+    a, b = minutes(row["start"]), minutes(row["end"])
+    if row["day"] not in DAYS or a >= b:
+        raise ValueError(f"invalid meeting {row}")
+    return row["day"], a, b
+
+
 def analyze(rows, start="09:00", end="18:00", minimum=60):
     left, right = minutes(start), minutes(end)
     if left >= right or minimum < 1:
         raise ValueError("use a positive duration and increasing day bounds")
     busy = {day: [] for day in DAYS}
     for row in rows:
-        day = row["day"]
-        a, b = minutes(row["start"]), minutes(row["end"])
-        if day not in busy or a >= b:
-            raise ValueError(f"invalid meeting {row}")
+        day, a, b = meeting(row)
         if a < right and b > left:
             busy[day].append((max(left, a), min(right, b)))
     slots = []
@@ -130,12 +134,32 @@ def load(path):
         return parse_csv(stream)
 
 
+def load_all(paths):
+    import csv
+
+    if len(paths) == 1:
+        return load(paths[0])
+    if paths.count("-") > 1:
+        raise ValueError("standard input can only be read once")
+    rows = []
+    for path in paths:
+        try:
+            loaded = load(path)
+            for row in loaded:
+                meeting(row)
+        except (ValueError, csv.Error) as error:
+            raise ValueError(f"{path}: {error}") from error
+        rows.extend(loaded)
+    return rows
+
+
 def main():
     import csv
     import json
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("file", help="CSV filename, or - to read standard input")
+    parser.add_argument("files", nargs="+", metavar="file",
+                        help="one or more CSV filenames, or - to read standard input")
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--json", action="store_true")
     output.add_argument("--roster", action="store_true",
@@ -147,7 +171,7 @@ def main():
     parser.add_argument("--am-pm", action="store_true", help="display times using a 12-hour clock")
     options(parser)
     args = vars(parser.parse_args())
-    path = args.pop("file")
+    paths = args.pop("files")
     as_json = args.pop("json")
     am_pm = args.pop("am_pm")
     summary = args.pop("summary")
@@ -161,7 +185,7 @@ def main():
     if summary and (roster or longest is not None):
         parser.error("--summary cannot be combined with --roster or --longest")
     try:
-        rows = load(path)
+        rows = load_all(paths)
         report = analyze(rows, **args)
     except (OSError, ValueError, csv.Error, OverflowError) as error:
         parser.error(str(error))

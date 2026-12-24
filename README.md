@@ -26,6 +26,16 @@ PowerShell, use `Get-Content example.csv | python gapscout.py - --json`.
 If your standard-input encoding is not UTF-8, run Python with `-X utf8`
 (e.g. `python -X utf8 gapscout.py - --json`). Malformed CSV exits with code 2.
 
+If everyone keeps their own CSV, list the files together:
+
+```sh
+python gapscout.py alex.csv sam.csv
+```
+
+Each file needs the same header. The rows are combined, so this gives the same
+windows as one joined file. File order does not matter. An error in any file
+stops the run and names that file. You can use `-` once alongside other files.
+
 Monday has one qualifying window from 11:00 to 12:30. Alex and Sam overlap in the morning, so their blocks merge.
 
 If no windows meet the requested minimum, the text output displays the
