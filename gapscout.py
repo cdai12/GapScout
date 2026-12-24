@@ -18,10 +18,12 @@ def clock(n):
     return f"{n // 60:02}:{n % 60:02}"
 
 
-def analyze(rows, start="09:00", end="18:00", minimum=60):
+def analyze(rows, start="09:00", end="18:00", minimum=60, grid=1):
     left, right = minutes(start), minutes(end)
     if left >= right or minimum < 1:
         raise ValueError("use a positive duration and increasing day bounds")
+    if grid < 1:
+        raise ValueError("grid must be a positive number of minutes")
     busy = {day: [] for day in DAYS}
     for row in rows:
         day = row["day"]
@@ -34,9 +36,10 @@ def analyze(rows, start="09:00", end="18:00", minimum=60):
     for day, intervals in busy.items():
         cursor = left
         for a, b in sorted(intervals) + [(right, right)]:
-            if a - cursor >= minimum:
-                slots.append(dict(day=day, start=clock(cursor), end=clock(a),
-                                  minutes=a - cursor))
+            begin = (cursor + grid - 1) // grid * grid
+            if a - begin >= minimum:
+                slots.append(dict(day=day, start=clock(begin), end=clock(a),
+                                  minutes=a - begin))
             cursor = max(cursor, b)
     return slots
 
@@ -55,6 +58,8 @@ def options(parser):
     parser.add_argument("--start", default="09:00")
     parser.add_argument("--end", default="18:00")
     parser.add_argument("--minimum", type=int, default=60)
+    parser.add_argument("--grid", type=int, default=1, metavar="N",
+                        help="round window starts up to a multiple of N minutes from midnight")
 
 
 def clock12(value):
