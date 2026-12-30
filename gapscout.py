@@ -201,10 +201,12 @@ def render_summary(totals):
     return "\n".join(f"{day}: {total} min" for day, total in totals.items())
 
 
-def render_roster(rows):
+def render_roster(rows, overnight=False):
     busy_days = {}
     for row in rows:
-        busy_days.setdefault(row["person"], set()).add(row["day"])
+        for day, start, end in meeting(row, overnight):
+            if start < end:
+                busy_days.setdefault(row["person"], set()).add(day)
     lines = []
     for person in sorted(busy_days):
         count = len(busy_days[person])
@@ -433,7 +435,7 @@ def main():
         parser.error(str(error))
     if roster:
         # Use the validated original rows, not the time-clipped windows.
-        print(render_roster(rows))
+        print(render_roster(rows, args["overnight"]))
         return
     if days is not None:
         report = [slot for slot in report if slot["day"] in days]

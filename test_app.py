@@ -148,6 +148,16 @@ class RosterTests(unittest.TestCase):
         output = subprocess.check_output(self.command, text=True)
         self.assertEqual(output.splitlines(), ["Alex: 3 busy days", "Sam: 2 busy days"])
 
+    def test_overnight_roster(self):
+        self.path.write_text("person,day,start,end\n"
+                             "Alex,Sun,23:00,01:00\n"
+                             "Alex,Mon,12:00,13:00\n"
+                             "Sam,Sun,23:00,00:00\n"
+                             "Lee,Sun,23:00,01:00\n", encoding="utf-8")
+        result = subprocess.check_output(self.command + ["--overnight"], text=True)
+        self.assertEqual(result.splitlines(), ["Alex: 2 busy days", "Lee: 2 busy days",
+                                               "Sam: 1 busy day"])
+
     def test_roster_ignores_time_clipping_and_day_filter(self):
         output = subprocess.check_output(
             self.command + ["--start", "15:00", "--end", "16:00", "--days", "Wed"],
@@ -391,7 +401,7 @@ class EmptyResultTests(unittest.TestCase):
     def test_empty_json_and_summary_unchanged(self):
         self.write_schedule([("Mon", "09:00", "17:01")])
         raw = subprocess.check_output(self.command + ["--days", "Mon", "--json"])
-        self.assertEqual(raw, b"[]\n")
+        self.assertEqual(raw, b"[]" + os.linesep.encode())
         raw = subprocess.check_output(
             self.command + ["--days", "Mon", "--summary", "--json"]
         )
