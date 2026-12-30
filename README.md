@@ -99,6 +99,8 @@ Use `--roster` instead of the normal window display to list each person
 alphabetically with their number of distinct busy days. Repeated meetings
 on the same day count once. The roster covers the entire validated schedule,
 including meetings outside the selected hours or `--days` filter.
+With `--overnight`, a meeting counts toward both days if it extends past
+midnight. Ending exactly at midnight only counts toward the first day.
 The example lists Alex and Sam with two busy days each.
 `--roster` is a text-only output mode and cannot be combined with `--json` or `--longest`.
 
